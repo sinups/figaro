@@ -2,15 +2,17 @@
 # Puts a release on GitHub: the page v$version with the files, their checksums and the text.
 #
 #   scripts/release-github.sh 0.4.0 FOLDER            shows the text and the checksums, publishes nothing
-#   scripts/release-github.sh 0.4.0 FOLDER --publish  makes the page and the tag, on the commit checked out
+#   scripts/release-github.sh 0.4.0 FOLDER --prerelease  makes the page and the tag, on the commit checked
+#                                                     out; "latest" stays the version before
+#   scripts/release-github.sh 0.4.0 FOLDER --publish  the same, and it is the latest at once
 #
 # FOLDER holds Figaro-0.4.0-*.{zip,dmg,exe}. SHA256SUMS.txt and latest.json are written beside them:
 # with these the same folder serves the website's /update/ too.
 # GITHUB_REPOSITORY names the repository, if not the one of this checkout.
 set -euo pipefail
 version="${1:-}"; folder="${2:-}"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -d "$folder" && ( $# == 2 || "${3:-}" == --publish ) ]] \
-  || { echo "usage: scripts/release-github.sh 0.4.0 FOLDER [--publish]" >&2; exit 2; }
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -d "$folder" && ( $# == 2 || "${3:-}" == --publish || "${3:-}" == --prerelease ) ]] \
+  || { echo "usage: scripts/release-github.sh 0.4.0 FOLDER [--prerelease|--publish]" >&2; exit 2; }
 folder="$(cd "$folder" && pwd)"
 cd "$(dirname "$0")/.."
 head="$(git rev-parse HEAD)"
@@ -42,11 +44,15 @@ at="https://github.com/$repo/releases/download/v$version"
   printf '\nThe Mac program is signed and notarized by Apple. The Windows one is not signed yet, so SmartScreen warns on its first start. The checksums are in `SHA256SUMS.txt`.\n'
 } > "$text"
 
-if [[ "${3:-}" != --publish ]]; then
+if [[ $# == 2 ]]; then
   cat "$text" "$folder/SHA256SUMS.txt"
   exit 0
 fi
 # a draft first: the page is seen only once every file is on it
 (cd "$folder" && gh release create "v$version" --repo "$repo" --draft --target "$head" \
   --title "Figaro $version" --notes-file "$text" "${files[@]}" SHA256SUMS.txt)
-gh release edit "v$version" --repo "$repo" --draft=false --latest
+if [[ "$3" == --prerelease ]]; then
+  gh release edit "v$version" --repo "$repo" --draft=false --prerelease
+else
+  gh release edit "v$version" --repo "$repo" --draft=false --latest
+fi

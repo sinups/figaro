@@ -5,7 +5,11 @@
 # (scripts/changelog.sh X, merged by a pull request). The Mac part waits for a maintainer's
 # yes: the environment “release” holds the certificate and Apple's key, and only main gets them.
 # Turned on by the repository variable RELEASE_FROM_CI=true; app/README.md, “Releases”, lists
-# the secrets. After the page is there the crates go to crates.io, if CRATES_FROM_CI=true.
+# the secrets.
+#
+# The page is a pre-release first: it can be downloaded and tried, but "latest" stays the version
+# before. A second yes, of the environment “crates”, makes it the latest and sends the crates to
+# crates.io (if CRATES_FROM_CI=true). A version that turned out bad is refused there.
 #
 # Started by hand (Actions → Release → Run workflow) it only builds the Windows files, which
 # scripts/release-mac.sh fetches. That way publishes nothing.
@@ -247,31 +251,41 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n windows-x64 -D "$RUNNER_TEMP/out"
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n macos-arm64 -D "$RUNNER_TEMP/out"
       - name: Publish
-        run: scripts/release-github.sh "$VERSION" "$RUNNER_TEMP/out" --publish
+        run: scripts/release-github.sh "$VERSION" "$RUNNER_TEMP/out" --prerelease
 
-  crates:
-    name: crates.io
+  everyone:
+    name: For everyone
     needs: [version, publish]
-    if: ${{ vars.CRATES_FROM_CI == 'true' }}
     # macOS: cargo builds each package before it sends it, and the program is for macOS and Windows
     runs-on: macos-15
     timeout-minutes: 60
-    # only main gets here; crates.io trusts this workflow in this environment, so there is no key
+    # waits here until a maintainer has tried the pre-release and says yes. Only main gets here;
+    # crates.io trusts this workflow in this environment, so there is no key
     environment: crates
     permissions:
-      contents: read
+      contents: write
       id-token: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
+      - name: The latest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v$VERSION" --repo "$GITHUB_REPOSITORY" --prerelease=false --latest
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ vars.CRATES_FROM_CI == 'true' }}
         with:
           persist-credentials: false
       - name: Install Rust
+        if: ${{ vars.CRATES_FROM_CI == 'true' }}
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
           rustup default "$RUST_VERSION"
       - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
         id: crates
-      - name: Publish
+        if: ${{ vars.CRATES_FROM_CI == 'true' }}
+      - name: To crates.io
+        if: ${{ vars.CRATES_FROM_CI == 'true' }}
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.crates.outputs.token }}
         run: scripts/crates-publish.sh

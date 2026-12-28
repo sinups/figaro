@@ -81,13 +81,18 @@ GitHub makes a release by itself (`.github/workflows/release.yml`):
 1. A PR gives “Unreleased” its version (`scripts/changelog.sh 0.4.0`, which also sets it in `app/Cargo.toml` and the three crates' `Cargo.toml`); it is merged.
 2. The version has no release yet, so the workflow starts. It builds the Windows archive and installer (`scripts/windows/installer.ps1`, Inno Setup; if the installer fails, the archive still goes out) and waits for a maintainer's yes before the Mac program: Actions → the run → Review deployments, also in GitHub's app on a phone.
 3. After the yes the Mac program is built, signed and checked by Apple (`scripts/release-mac.sh`), and `scripts/release-github.sh` makes the page under Releases, with the tag, all the files, `SHA256SUMS.txt` and the text from `CHANGELOG.md`.
-4. The four crates go to crates.io (`scripts/crates-publish.sh`), so `cargo install figaro` gives the same version.
-5. A maintainer puts the same files on the site, from which the installed copies update (below).
+   The page is a pre-release: whoever wants can download it, but “latest”, the site and the installed copies stay with the version before.
+4. A maintainer tries the pre-release on a Mac and on Windows: it installs over the old version, starts, takes a task by voice and by text. Something is wrong: Reject in the same run, and the correction goes out as the next version.
+5. A second yes in the same run (environment `crates`) makes the version the latest and sends the four crates to crates.io (`scripts/crates-publish.sh`), so `cargo install figaro` gives the same version. What is there cannot be taken back.
+6. A maintainer puts the same files on the site, from which the installed copies update (below).
+
+A merge into `main` reaches nobody by itself: people get only what has gone through these steps.
 
 What it needs, once, in the repository's settings:
 
 - the environment `release`, with a maintainer as required reviewer and `main` as its only branch;
 - in that environment the secrets `MAC_CERTIFICATE_P12` (the Developer ID Application certificate with its key, exported as .p12, in base64), `MAC_CERTIFICATE_PASSWORD`, `NOTARY_KEY_P8` (the text of the App Store Connect key), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`;
+- the environment `crates`, with the same reviewer and branch and no secrets;
 - the repository variable `RELEASE_FROM_CI` = `true`, which turns it on;
 - for crates.io, in the settings of each of the four crates there, “Trusted Publishing”: this repository, the workflow `release.yml`, the environment `crates`; then the repository variable `CRATES_FROM_CI` = `true`. No key is kept anywhere.
 

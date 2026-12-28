@@ -22,6 +22,9 @@ description: Use before creating a branch, committing, pushing, opening or mergi
 8. If `main` moved on: `git merge origin/main`, or rebase and `git push --force-with-lease` to your own branch only, when allowed.
 9. Merge when approved and green: `gh pr merge <N> --squash --delete-branch`. The squash commit takes the pull request's title.
 
+## From main to people
+`main` is not a release: people get a version only after a pull request with the version, a maintainer's yes, a pre-release tried on both systems and a second yes ("Releases" in `app/README.md`). An agent prepares and tests these steps; it does not approve them, start a release or put files on the site unless the maintainer it works for has said so for that version.
+
 ## Pitfalls seen here
 - `gh` in a detached worktree does not know the repository: pass `--repo <owner>/<name>`.
 - The release workflow needs `-f version=` equal to the version in `app/Cargo.toml`, even for a check run.
