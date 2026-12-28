@@ -81,13 +81,15 @@ GitHub makes a release by itself (`.github/workflows/release.yml`):
 1. A PR gives “Unreleased” its version (`scripts/changelog.sh 0.4.0`, which also sets it in `app/Cargo.toml` and the three crates' `Cargo.toml`); it is merged.
 2. The version has no release yet, so the workflow starts. It builds the Windows archive and installer (`scripts/windows/installer.ps1`, Inno Setup; if the installer fails, the archive still goes out) and waits for a maintainer's yes before the Mac program: Actions → the run → Review deployments, also in GitHub's app on a phone.
 3. After the yes the Mac program is built, signed and checked by Apple (`scripts/release-mac.sh`), and `scripts/release-github.sh` makes the page under Releases, with the tag, all the files, `SHA256SUMS.txt` and the text from `CHANGELOG.md`.
-4. A maintainer puts the same files on the site, from which the installed copies update (below).
+4. The four crates go to crates.io (`scripts/crates-publish.sh`), so `cargo install figaro` gives the same version.
+5. A maintainer puts the same files on the site, from which the installed copies update (below).
 
 What it needs, once, in the repository's settings:
 
 - the environment `release`, with a maintainer as required reviewer and `main` as its only branch;
 - in that environment the secrets `MAC_CERTIFICATE_P12` (the Developer ID Application certificate with its key, exported as .p12, in base64), `MAC_CERTIFICATE_PASSWORD`, `NOTARY_KEY_P8` (the text of the App Store Connect key), `NOTARY_KEY_ID` and `NOTARY_ISSUER_ID`;
-- the repository variable `RELEASE_FROM_CI` = `true`, which turns it on.
+- the repository variable `RELEASE_FROM_CI` = `true`, which turns it on;
+- for crates.io, in the settings of each of the four crates there, “Trusted Publishing”: this repository, the workflow `release.yml`, the environment `crates`; then the repository variable `CRATES_FROM_CI` = `true`. No key is kept anywhere.
 
 No tests run there: `.github/workflows/ci.yml` runs them for every pull request and on `main`. Started by hand, Actions → Release → Run workflow only builds the Windows files and leaves them as the run's artifact for 3 days; `scripts/release-mac.sh` fetches them when a release is built on a maintainer's Mac instead.
 

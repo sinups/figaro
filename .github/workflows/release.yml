@@ -5,7 +5,7 @@
 # (scripts/changelog.sh X, merged by a pull request). The Mac part waits for a maintainer's
 # yes: the environment “release” holds the certificate and Apple's key, and only main gets them.
 # Turned on by the repository variable RELEASE_FROM_CI=true; app/README.md, “Releases”, lists
-# the secrets.
+# the secrets. After the page is there the crates go to crates.io, if CRATES_FROM_CI=true.
 #
 # Started by hand (Actions → Release → Run workflow) it only builds the Windows files, which
 # scripts/release-mac.sh fetches. That way publishes nothing.
@@ -248,3 +248,30 @@ jobs:
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" -n macos-arm64 -D "$RUNNER_TEMP/out"
       - name: Publish
         run: scripts/release-github.sh "$VERSION" "$RUNNER_TEMP/out" --publish
+
+  crates:
+    name: crates.io
+    needs: [version, publish]
+    if: ${{ vars.CRATES_FROM_CI == 'true' }}
+    # macOS: cargo builds each package before it sends it, and the program is for macOS and Windows
+    runs-on: macos-15
+    timeout-minutes: 60
+    # only main gets here; crates.io trusts this workflow in this environment, so there is no key
+    environment: crates
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --no-self-update
+          rustup default "$RUST_VERSION"
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: crates
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.crates.outputs.token }}
+        run: scripts/crates-publish.sh

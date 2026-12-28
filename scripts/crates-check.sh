@@ -16,8 +16,7 @@
 #
 # FIGARO_CHECK_TARGET=DIR keeps the build of 3 there, for the next run.
 #
-# Publishing itself, on the day it is decided, in the same order, each once the one before is on
-# crates.io: (cd crates/lang && cargo publish), then crates/macperm, crates/dictation, app.
+# scripts/crates-publish.sh publishes them.
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 what="${1:-all}"

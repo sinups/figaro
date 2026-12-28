@@ -44,6 +44,8 @@ signing/
 *.keychain-db
 *.png
 !/app/assets/providers/**/*.png
+# the pictures of README.md
+!/.github/assets/*.png
 *.jpg
 .DS_Store
 
