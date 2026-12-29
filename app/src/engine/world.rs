@@ -62,6 +62,8 @@ pub struct World {
     /// How far the page was scrolled, and what comes into view on the way: from this far on.
     pub scrolled: i32,
     pub below: Vec<(i32, String)>,
+    /// How long a look at the screen takes on top of the drawing: a slow computer.
+    pub look_takes: Duration,
 }
 
 /// The page of the made-up screen ends here, and what is further along it is drawn there.
@@ -99,10 +101,12 @@ impl World {
             behind: None,
             scrolled: 0,
             below: Vec::new(),
+            look_takes: Duration::ZERO,
         }))
     }
 
     pub fn reset(&mut self) {
+        self.look_takes = Duration::ZERO;
         self.dialog_at = None;
         self.focused = false;
         self.slider = 0.0;
@@ -283,6 +287,8 @@ pub fn map() -> PictureMap {
 pub struct WorldSource(pub Shared);
 impl FrameSource for WorldSource {
     fn grab(&mut self) -> Result<Grab, String> {
+        let slow = self.0.lock().unwrap().look_takes;
+        std::thread::sleep(slow);
         let w = self.0.lock().unwrap();
         Ok(Grab { rgb: w.render(), map: map(), cursor_pt: w.cursor })
     }

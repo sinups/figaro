@@ -752,8 +752,12 @@ pub fn run(out_dir: Option<PathBuf>) -> Report {
 
     // 43. A look that waits for the screen: a moment when it is still, longer while it moves, never past its limit.
     std::thread::sleep(Duration::from_millis(EngineConfig::default().fresh.attribution_ms + 100));
-    let settled = |moves_ms: u64, most: u64, eng: &mut Engine| {
-        w.lock().unwrap().reset();
+    let settled = |moves_ms: u64, most: u64, look_takes: u64, eng: &mut Engine| {
+        {
+            let mut w = w.lock().unwrap();
+            w.reset();
+            w.look_takes = Duration::from_millis(look_takes);
+        }
         let moving = w.clone();
         let t = std::thread::spawn(move || {
             let end = std::time::Instant::now() + Duration::from_millis(moves_ms);
@@ -768,9 +772,19 @@ pub fn run(out_dir: Option<PathBuf>) -> Report {
         let _ = t.join();
         take(&outs).iter().find_map(|o| if let Outbound::Frame { settled_ms, .. } = o { *settled_ms } else { None }).unwrap_or(0)
     };
-    let (still, moving, endless) = (settled(0, 2000, &mut eng), settled(500, 2000, &mut eng), settled(900, 500, &mut eng));
-    ok(&mut rep, "43 a look waits until the screen is still, and no longer", (200..500).contains(&still) && (550..1500).contains(&moving) && (450..800).contains(&endless),
-        format!("still {} ms; moving for 500 ms: {} ms; moving past the limit of 500 ms: {} ms", still, moving, endless));
+    // It ends with a look at the screen after a pause, so “no longer” is counted in what these take here:
+    // on a slow or busy computer a pause of 30 ms lasts 200. With looks longer than the wait itself
+    // only two of them can show that nothing moved, not the clock.
+    let turn = || (0..3).map(|_| { let t = std::time::Instant::now(); let _ = hub.grab_now(); std::thread::sleep(Duration::from_millis(30)); t.elapsed().as_millis() as u64 }).max().unwrap_or(0);
+    let mut waits = Vec::new();
+    for look_takes in [0, 300] {
+        let (still, moving, endless) = (settled(0, 2000, look_takes, &mut eng), settled(500, 3000, look_takes, &mut eng), settled(900, 500, look_takes, &mut eng));
+        let late = 4 * turn();
+        waits.push(((200..500 + late).contains(&still) && (550..1500 + late).contains(&moving) && (450..800 + late).contains(&endless), look_takes, still, moving, endless, late));
+    }
+    w.lock().unwrap().reset();
+    ok(&mut rep, "43 a look waits until the screen is still, and no longer", waits.iter().all(|w| w.0),
+        waits.iter().map(|(_, l, s, m, e, late)| format!("a look {l} ms longer: still {s} ms, moving for 500 ms {m} ms, moving past the limit of 500 ms {e} ms, allowed late {late} ms")).collect::<Vec<_>>().join("; "));
 
     // 44. A sleep with `until` ends when the words come, and fails when they do not.
     let until = |words: &str, ms: u64, eng: &mut Engine| {
