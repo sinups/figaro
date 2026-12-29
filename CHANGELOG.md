@@ -21,6 +21,7 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 
 ### Better
 
+- “Careful” is now the default: Figaro asks before every risky step and keeps out of terminals, password managers and password fields until you give it full access in “How it works” → “When to ask you”. If your settings already say “Full access”, they stay as they are.
 - Figaro's answers are short and plain: one or two sentences, the result first, without paths, web addresses and names of keys, unless you asked for them.
 - After a command typed in the line, the program in front gets the keyboard back in the same place, so what was selected can be deleted or opened. (Windows)
 - Figaro presses the Delete key where it means Delete, and not Backspace: files are deleted from the keyboard. (Windows)

@@ -1,8 +1,8 @@
 //! Apps the agent never drives: password managers, terminals and system
 //! sign-in prompts. The engine and the pilot use this list.
 //!
-//! The list holds only while the person chose “Careful” in “When to ask you” (`access` in
-//! `brain.json`): with “Full access”, the default, and on “A clean machine for tests”
+//! The list holds only while “Careful”, the default, is chosen in “When to ask you” (`access` in
+//! `brain.json`): with “Full access” and on “A clean machine for tests”
 //! (`unguarded` in `engine-settings.json`) nothing is refused and password fields take text.
 //! Neither protects a computer with somebody's data: an agent could change them, as they are
 //! plain JSON.

@@ -81,8 +81,8 @@ All commands are in [app/README.md](app/README.md), the protocol of the engine i
 Figaro works on your real screen, so it is worth knowing how it behaves:
 
 - **Esc** stops it at any moment.
-- Before an action that cannot be undone, such as sending a message, paying or deleting for good, a second model checks that you asked for it, and Figaro asks for your yes when in doubt. The check is a model too, so it can be wrong.
-- “How it works” → “When to ask you” has two modes. With **Full access**, the default, it also works in terminals and password managers and types passwords, and the second model checks those steps first. With **Careful** it asks before every risky step and stays out of terminals, password managers and password fields.
+- Before an action that cannot be undone, such as sending a message, paying or deleting for good, Figaro asks for your yes.
+- “How it works” → “When to ask you” has two modes. With **Careful**, the default, it asks before every risky step and stays out of terminals, password managers and password fields. With **Full access** it also works in terminals and password managers and types passwords, and a second model checks risky steps first and asks you when in doubt. That check is a model too, so it can be wrong.
 - It does not answer the system's own permission requests for you.
 - Screenshots go only to the model you chose, and to your own GPU server if you set one up. With a local model they stay on your computer.
 - A diagnostic report leaves your computer only when you send it yourself, with keys, mail addresses and your user name taken out.

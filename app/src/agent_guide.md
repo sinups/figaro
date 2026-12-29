@@ -28,10 +28,11 @@ Tell the person the `summary`. When `ok` is false and `left` is true, it stopped
 end: if the reason is not the person (`user_input`, Esc, a "no"), run it again with what is
 still missing as the task. Esc stops it at once.
 
-How much Figaro asks is the person's choice in its window, “When to ask you”. With full access,
-the default, a second model checks each risky step against the words of the task and the person is
-asked only when it holds the step back, so name in the task what may be sent, paid or deleted; in
-the careful mode the person is asked every time. Add `--careful` when a task
+How much Figaro asks is the person's choice in its window, “When to ask you”. In the
+careful mode, the default, the person is asked before every risky step, and terminals, password
+managers and password fields are refused. With full access a second model checks each risky step
+against the words of the task and the person is asked only when it holds the step back, so name in
+the task what may be sent, paid or deleted. Add `--careful` when a task
 should ask more than the person's choice does; nothing makes it ask less. The question is on the
 person's screen: wait for it.
 

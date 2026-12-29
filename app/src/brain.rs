@@ -90,8 +90,9 @@ impl ClaudeModel {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
-    #[default]
     Full,
+    /// The default: full access is something the person gives.
+    #[default]
     Careful,
 }
 
@@ -167,7 +168,7 @@ pub struct Brain {
 
 impl Default for Brain {
     fn default() -> Brain {
-        Brain { planner: Thinker::Claude, gpu_url: String::new(), gpu_token: String::new(), ground_with_gpu: true, voice: ReplyVoice::System, speech_url: String::new(), speech_key: String::new(), speech_model: String::new(), speech_voice: String::new(), speak: false, claude_model: ClaudeModel::Sonnet, access: Access::Full, debug: false, ollama_url: DEFAULT_OLLAMA_URL.into(), ollama_model: String::new() }
+        Brain { planner: Thinker::Claude, gpu_url: String::new(), gpu_token: String::new(), ground_with_gpu: true, voice: ReplyVoice::System, speech_url: String::new(), speech_key: String::new(), speech_model: String::new(), speech_voice: String::new(), speak: false, claude_model: ClaudeModel::Sonnet, access: Access::default(), debug: false, ollama_url: DEFAULT_OLLAMA_URL.into(), ollama_model: String::new() }
     }
 }
 
@@ -416,8 +417,8 @@ mod tests {
         assert_eq!(b.planner, Thinker::Claude);
         assert!(b.gpu_url.is_empty() && b.gpu_token.is_empty());
         assert!(!b.speak && !b.debug);
-        assert_eq!(b.access, Access::Full);
-        assert_eq!(serde_json::from_str::<Brain>(r#"{"access":"careful"}"#).unwrap().access, Access::Careful);
+        assert_eq!(b.access, Access::Careful, "full access is given, not assumed");
+        assert_eq!(serde_json::from_str::<Brain>(r#"{"access":"full"}"#).unwrap().access, Access::Full, "and what was given stays");
         assert_eq!((b.claude_model, b.title().as_str()), (ClaudeModel::Sonnet, "Claude Code (Sonnet)"));
         let b: Brain = serde_json::from_str(r#"{"claude_model":"opus"}"#).unwrap();
         assert_eq!((b.claude_model.cli(), b.title().as_str()), ("opus", "Claude Code (Opus)"));
