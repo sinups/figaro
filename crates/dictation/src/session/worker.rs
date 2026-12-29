@@ -38,6 +38,8 @@ pub(super) struct Job {
 pub(super) enum Work {
     /// What has been said in a recording still running, for typing while speaking.
     Partial(Box<Job>),
+    /// What has been said in a recording still running, only to be shown.
+    Show(Box<Job>),
     /// What was said by a pause in a recording still running, with the number of this early recognition.
     Early(u64, Box<Job>),
     Final(Box<Job>),
@@ -50,6 +52,7 @@ pub(super) struct Worker {
     pub revision: Arc<AtomicU64>,
     pub partial_busy: Arc<AtomicBool>,
     pub early_busy: Arc<AtomicBool>,
+    pub shown_took: Arc<AtomicU64>,
     pub tickets: Arc<Tickets>,
 }
 
@@ -87,8 +90,19 @@ impl Worker {
                     live::partial(&mut recognizer, &job, &self.revision, &mut live);
                     self.partial_busy.store(false, Ordering::SeqCst);
                 }
+                Work::Show(job) => {
+                    let started = Instant::now();
+                    if let Some(text) = early::said(&mut recognizer, &job).map(|(_, text)| text) {
+                        self.tell(Command::SoFar(job.session, text));
+                    }
+                    self.shown_took.store(started.elapsed().as_millis() as u64, Ordering::SeqCst);
+                    self.partial_busy.store(false, Ordering::SeqCst);
+                }
                 Work::Early(number, job) => {
                     heard = early::hear(&mut recognizer, &job, number);
+                    if let Some(h) = heard.as_ref().filter(|_| job.settings.show_while_speaking) {
+                        self.tell(Command::SoFar(job.session, h.text.clone()));
+                    }
                     self.early_busy.store(false, Ordering::SeqCst);
                 }
                 Work::Abort(session) => {

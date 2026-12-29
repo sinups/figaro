@@ -98,6 +98,14 @@ impl Mark {
         Some(r)
     }
 
+    /// The part of it on the display; None: it is not there at all.
+    pub fn within(&self, display: &Rect) -> Option<Mark> {
+        self.area().filter(|a| a.intersects(display))?;
+        let on = |p: P2| [p.0.clamp(display.x0, display.x1), p.1.clamp(display.y0, display.y1)];
+        let at = self.at.as_chunks::<2>().0.iter().flat_map(|p| on((p[0], p[1]))).collect();
+        Some(Mark { at, from: self.from.map(|p| on((p[0], p[1]))), ..self.clone() })
+    }
+
     /// Has it the numbers it needs?
     pub fn whole(&self) -> bool {
         let numbers = self.at.iter().chain(self.from.iter().flatten()).all(|n| n.is_finite());
@@ -248,6 +256,8 @@ pub struct Layout {
     pub pieces: Vec<Piece>,
     /// What the marks are about.
     pub about: Vec<Rect>,
+    /// There was no room for some of the words.
+    pub crowded: bool,
 }
 
 const EDGE: f32 = 2.6;
@@ -358,6 +368,8 @@ pub fn lay(marks: &[Mark], screen: Rect, busy: &Busy, k: f64, hint: &str) -> Lay
     let about: Vec<Rect> = marks.iter().filter_map(Mark::area).collect();
     // no words over anything a mark is about, also one that comes later
     let mut taken: Vec<Rect> = marks.iter().filter(|m| m.kind != Kind::Write).filter_map(Mark::area).map(|r| grown(&r, 9.0 * k)).collect();
+    // the words alone, for one that finds no place beside what it is about
+    let (mut written, mut crowded) = (Vec::new(), false);
     let put = |lines: Vec<Line>, r: &Rect| -> Vec<Line> { lines.into_iter().map(|l| l.into_iter().map(|p| (p.0 + r.x0 as f32, p.1 + r.y0 as f32)).collect()).collect() };
     // the way out is told at the lower edge
     let way_out = (!hint.is_empty()).then(|| {
@@ -445,6 +457,7 @@ pub fn lay(marks: &[Mark], screen: Rect, busy: &Busy, k: f64, hint: &str) -> Lay
             let (x, y) = (r.x0.min(room.x1 - size.0).max(room.x0), r.y0.min(room.y1 - size.1).max(room.y0));
             let at = Rect::new(x, y, x + size.0, y + size.1);
             taken.push(at.clone());
+            written.push(grown(&at, 6.0 * k));
             let paper = (busy.share(&at) > CROWDED).then(|| grown(&at, 7.0 * k));
             pen.draw(put(words.strokes, &at), 2.5, 520.0, m.color, false, paper);
             continue;
@@ -470,7 +483,15 @@ pub fn lay(marks: &[Mark], screen: Rect, busy: &Busy, k: f64, hint: &str) -> Lay
                 if points || far < 26.0 * k || far >= 46.0 * k { r } else { place(size, &target, 46.0 * k, &room, busy, &taken).unwrap_or(r) }
             }),
         };
-        let Some(at) = found else { continue };
+        // what it is about fills the screen: the words go over the middle of it
+        let Some(at) = found.or_else(|| {
+            let c = target.center();
+            place(size, &Rect::new(c.0, c.1, c.0, c.1), 0.0, &room, busy, &written)
+        }) else {
+            crowded = true;
+            continue;
+        };
+        written.push(grown(&at, 6.0 * k));
         taken.push(at.clone());
         let ink = if m.kind == Kind::Cross && m.color == Ink::Green { Ink::Red } else { m.color };
         let paper = (busy.share(&at) > CROWDED).then(|| grown(&at, 7.0 * k));
@@ -493,7 +514,7 @@ pub fn lay(marks: &[Mark], screen: Rect, busy: &Busy, k: f64, hint: &str) -> Lay
             p.fixed = true;
         }
     }
-    Layout { pieces: pen.pieces, about }
+    Layout { pieces: pen.pieces, about, crowded }
 }
 
 // ---------------------------------------------------------------- paint
@@ -613,6 +634,13 @@ pub struct Sheet {
     pub seen: bool,
 }
 
+impl Sheet {
+    /// The person sees a drawing now.
+    pub fn shown(&self) -> bool {
+        self.seen && self.layout.is_some()
+    }
+}
+
 #[cfg(not(test))]
 static SHEET: Mutex<Sheet> = Mutex::new(Sheet { layout: None, n: 0, shift: (0.0, 0.0), seen: false });
 
@@ -638,11 +666,9 @@ pub fn wipe() -> bool {
 
 /// The person's Esc: it wipes what they see. One hidden with its page is left alone, that Esc
 /// was for something else.
-pub fn wipe_seen() {
+pub fn wipe_seen() -> bool {
     let mut s = sheet();
-    if s.seen {
-        s.layout = None;
-    }
+    s.seen && s.layout.take().is_some()
 }
 
 /// How large a point of the drawing is in units of the desktop, which on Windows are pixels.
@@ -661,9 +687,13 @@ pub trait Pane: Sized {
     fn scale(at: &Rect) -> f32;
     /// Its upper left corner, and a new picture when there is one.
     fn put(&mut self, at: P2, picture: Option<Picture>, scale: f32, alpha: f32);
+    /// Recorders of the screen have it or not, as the settings say now.
+    fn film(&mut self);
 }
 
 struct Held<W> {
+    /// Which of the layout's pieces it is.
+    piece: usize,
     pane: W,
     canvas: Canvas,
     scale: f32,
@@ -677,6 +707,8 @@ pub struct Easel<W: Pane> {
     held: Vec<Held<W>>,
     began: Instant,
     last: Instant,
+    /// When the panes were last told about recorders.
+    filmed: Instant,
     shift: P2,
     alpha: f32,
 }
@@ -684,7 +716,7 @@ pub struct Easel<W: Pane> {
 impl<W: Pane> Default for Easel<W> {
     fn default() -> Self {
         let now = Instant::now();
-        Easel { n: 0, layout: None, held: Vec::new(), began: now, last: now, shift: (0.0, 0.0), alpha: 0.0 }
+        Easel { n: 0, layout: None, held: Vec::new(), began: now, last: now, filmed: now, shift: (0.0, 0.0), alpha: 0.0 }
     }
 }
 
@@ -700,9 +732,9 @@ impl<W: Pane> Easel<W> {
         if let Some(l) = layout.as_ref().filter(|_| n != self.n || self.layout.is_none()) {
             (self.n, self.began, self.shift, self.alpha) = (n, now, to, 1.0);
             self.layout = Some(l.clone());
-            self.held = l.pieces.iter().filter_map(|p| {
+            self.held = l.pieces.iter().enumerate().filter_map(|(piece, p)| {
                 let scale = W::scale(&p.area);
-                Some(Held { pane: W::new()?, canvas: Canvas::new(p, scale), scale, placed: None })
+                Some(Held { piece, pane: W::new()?, canvas: Canvas::new(p, scale), scale, placed: None })
             }).collect();
         }
         let Some(l) = self.layout.clone() else { return };
@@ -718,7 +750,15 @@ impl<W: Pane> Easel<W> {
         let next = |a: f64, b: f64| if (b - a).abs() < 0.4 || (b - a).abs() > 400.0 { b } else { a + (b - a) * glide };
         self.shift = (next(self.shift.0, to.0), next(self.shift.1, to.1));
         let t = (now - self.began).as_secs_f32();
-        for (p, h) in l.pieces.iter().zip(&mut self.held) {
+        let film = now.duration_since(self.filmed).as_secs() >= 1;
+        if film {
+            self.filmed = now;
+        }
+        for h in &mut self.held {
+            let p = &l.pieces[h.piece];
+            if film {
+                h.pane.film();
+            }
             let fresh = h.canvas.draw(p, t) || h.placed.is_none();
             let shift = if p.fixed { (0.0, 0.0) } else { self.shift };
             let at = (p.area.x0 + shift.0, p.area.y0 + shift.1);
@@ -819,6 +859,20 @@ mod tests {
     }
 
     #[test]
+    fn a_mark_stays_on_the_display() {
+        let (display, busy) = page();
+        let huge = at(Kind::Circle, &[-1e300, -5.0, 1e300, 1e9], "").within(&display).unwrap();
+        assert_eq!(huge.at, vec![0.0, 0.0, 1000.0, 700.0]);
+        assert_eq!(at(Kind::Box, &[2000.0, 10.0, 2100.0, 40.0], "").within(&display), None);
+        // the words and the arrow of a mark as large as the screen are drawn too
+        for kind in [Kind::Box, Kind::Arrow] {
+            let l = lay(&[at(kind, &huge.at, "All of this")], display, &busy, 1.0, "");
+            assert!(!l.crowded && !l.pieces.is_empty(), "{:?}", kind);
+        }
+        assert!(lay(&[at(Kind::Box, &huge.at, &"word ".repeat(400))], display, &busy, 1.0, "").crowded);
+    }
+
+    #[test]
     fn a_mark_needs_its_numbers() {
         assert!(at(Kind::Box, &[1.0, 2.0, 3.0, 4.0], "").whole());
         assert!(!at(Kind::Box, &[1.0, 2.0], "").whole());
@@ -831,6 +885,7 @@ mod tests {
     struct Told((f64, f64), f32);
     static LAST: Mutex<Vec<((f64, f64), f32)>> = Mutex::new(Vec::new());
     impl Pane for Told {
+        fn film(&mut self) {}
         fn new() -> Option<Told> {
             Some(Told((0.0, 0.0), 0.0))
         }
@@ -867,7 +922,7 @@ mod tests {
         assert_eq!(run(300).unwrap().1, 1.0, "and is back");
         sheet().seen = false;
         wipe_seen();
-        assert!(sheet().layout.is_some(), "Esc is not for what is not seen");
+        assert!(sheet().layout.is_some() && !sheet().shown(), "Esc is not for what is not seen");
         sheet().seen = true;
         wipe_seen();
         assert!(!wipe(), "Esc has wiped it");

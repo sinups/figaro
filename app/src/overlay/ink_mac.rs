@@ -1,7 +1,7 @@
 //! The windows of a drawing on macOS.
 
 use super::ink::{Pane, Picture};
-use super::mac::{overlay_window, rgba_image, LEVEL};
+use super::mac::{overlay_window, rgba_image, share, LEVEL};
 use crate::engine::Rect;
 use foreign_types::ForeignType;
 use objc2::rc::Retained;
@@ -32,6 +32,10 @@ impl Pane for MacPane {
             cx >= f.origin.x && cx < f.origin.x + f.size.width && y >= f.origin.y && y < f.origin.y + f.size.height
         });
         on.map_or(2.0, |s| s.backingScaleFactor() as f32)
+    }
+
+    fn film(&mut self) {
+        share(&self.window);
     }
 
     fn put(&mut self, at: (f64, f64), picture: Option<Picture>, scale: f32, alpha: f32) {

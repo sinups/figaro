@@ -645,7 +645,7 @@ impl App for Tray {
         if ui.window() == pet_win::window() {
             let now = self.state.lock().unwrap().clone();
             let _ = (self.control)(); // looks at the engine, which sets `WORK`
-            let wish = ui.with_theme(super::pet_view::theme(), |ui| self.pet.ui(ui, &now));
+            let wish = ui.with_theme(super::pet_view::theme(super::pet_win::dark()), |ui| self.pet.ui(ui, &now));
             match wish {
                 Some(Wish::Say(text)) => {
                     if let Some(say) = SAY.get() {
@@ -662,6 +662,7 @@ impl App for Tray {
                         forget();
                     }
                 }
+                Some(Wish::Stop) => act(Did::Stop),
                 None => {}
             }
             return;
@@ -764,7 +765,7 @@ pub fn run(state: impl Fn() -> State + Send + 'static, control: impl Fn() -> boo
         use super::hand;
         let stays = crate::engine::prefs::EnginePrefs::load().face_stays();
         let _ = looks(); // looks at the engine, which sets `WORK`
-        let on = stays || hand::GUEST.load(Ordering::Relaxed) || hand::calling() || hand::work().asks;
+        let on = hand::lives(stays) || hand::GUEST.load(Ordering::Relaxed) || hand::calling() || hand::work().asks || super::tells::note().is_some();
         hand::HERE.store(on, Ordering::Relaxed);
         // the first time the panel may not be ready yet: told again until it is
         if let Some(k) = WAKER.get() {
@@ -817,14 +818,31 @@ pub fn snapshot(args: &[String]) -> i32 {
         }
         println!("{}", path);
     }
-    for (name, look, text) in [
-        ("pet", Dots::Ready, None),
-        ("pet-listens", Dots::Listening, None),
-        ("pet-line", Dots::Ready, Some("")),
-        ("pet-typed", Dots::Ready, Some(tr!("Open Notepad and write hello"))),
+    let long = "Answer Nora: Friday at 7 works, and Tom is coming too. Show me the letter before you send it.";
+    let which = "There are two invoices for May in Downloads: from the hosting company and from the phone company. Which one should I rename?";
+    let many = [tr!("Presentation made: 6 slides with pictures and a common style. The file is in Documents."); 6].join("\n");
+    use super::pet_view::Choice;
+    let send = "Send this letter to Nora? “Hi Nora, Friday at 7 works for us, and Tom is coming too.”";
+    for (name, look, text, asks, live) in [
+        ("pet", Dots::Ready, None, None, None),
+        ("pet-near", Dots::Ready, None, None, None),
+        ("pet-listens", Dots::Listening, None, None, None),
+        ("pet-says", Dots::Listening, None, None, Some("Open Notes and")),
+        ("pet-dictates", Dots::Listening, None, None, Some(long)),
+        ("pet-recognizes", Dots::Thinking, None, None, Some("Open Notes and")),
+        ("pet-works", Dots::Thinking, None, None, None),
+        ("pet-told-long", Dots::Ready, None, Some((many.as_str(), Choice::Told)), None),
+        ("pet-line", Dots::Ready, Some(""), None, None),
+        ("pet-typed", Dots::Ready, Some(tr!("Open Notepad and write hello")), None, None),
+        ("pet-long", Dots::Ready, Some(long), None, None),
+        ("pet-asks", Dots::Question, None, Some((which, Choice::Words)), None),
+        ("pet-answers", Dots::Question, Some("The first one"), Some((which, Choice::Words)), None),
+        ("pet-confirms", Dots::Question, None, Some((send, Choice::Confirm)), None),
+        ("pet-told", Dots::Ready, None, Some((tr!("Presentation made: 6 slides with pictures and a common style. The file is in Documents."), Choice::Told)), None),
+        ("pet-stopped", Dots::Ready, None, Some((tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”."), Choice::GoOn)), None),
     ] {
         let path = format!("{}-{}.png", out, name);
-        if let Err(e) = draw_pet(&path, look, text) {
+        if let Err(e) = draw_pet(&path, look, text, asks, live, (name == "pet-near", dark)) {
             eprintln!("{}", e);
             return 1;
         }
@@ -885,28 +903,36 @@ fn icon_png(look: Dots, n: u32) -> image::RgbaImage {
     out
 }
 
-/// The face at hand, or its line with `text`, into a PNG.
-fn draw_pet(path: &str, look: Dots, text: Option<&str>) -> Result<(), String> {
+/// The face at hand, its line with `text` or a question, into a PNG.
+fn draw_pet(path: &str, look: Dots, text: Option<&str>, asks: Option<(&str, super::pet_view::Choice)>, live: Option<&'static str>, (near, dark): (bool, bool)) -> Result<(), String> {
     use super::hand::Form;
-    use super::figure::Figure;
-    use super::pet_view::{portrait, theme, view, width, Show, WINDOW};
-    struct Shot(Dots, Option<String>);
+    use super::pet_view::{theme, view, width, Asks, Choice, Show, Tall, WINDOW};
+    struct Shot {
+        look: Dots,
+        text: Option<String>,
+        asks: Option<(String, Choice)>,
+        tall: Tall,
+        dark: bool,
+        live: Option<&'static str>,
+        near: bool,
+    }
     impl App for Shot {
         fn ui(&mut self, ui: &mut Ui<'_>) {
-            let (hears, words) = (self.0 == Dots::Listening, tr!("Listening"));
-            let form = match &self.1 {
-                Some(_) => Form::open(18.0),
-                None if hears => Form::pill(width(ui, words), true),
-                None => super::hand::REST,
+            let (hears, works, open) = (self.look == Dots::Listening, self.look == Dots::Thinking, self.text.is_some());
+            let words = if works { "Answer Nora about Friday" } else if hears { tr!("Listening") } else { super::hand::at_rest() };
+            let form = match &self.asks {
+                None if self.live.is_some() => self.tall.open(self.live.unwrap_or_default(), hears),
+                Some((_, choice)) => self.tall.form(*choice),
+                None if open => self.tall.open(self.text.as_deref().unwrap_or_default(), hears),
+                None => Form::pill(width(ui, words), true),
             };
-            let figure = Figure { look: self.0, since: 100.0, t: 0.4, flow: super::figure::Flow::of(self.0, 0.4, 0.8, 0.0), pose: super::face::STILL, room: if form.w > super::hand::SIZE { 0.2 } else { 1.0 } };
-            let show = Show { form, far: (true, false), face: &portrait(&figure, 2.0), hears, level: 0.8, t: 0.4, words, alpha: 1.0, fresh: true };
-            let _ = view(ui, &show, self.1.get_or_insert_default());
-            self.1 = self.1.take().filter(|_| form.line > 0.0);
+            let asks = self.asks.as_ref().map(|(words, choice)| Asks { words, choice: *choice });
+            let show = Show { form, far: (0.5, false), dark: self.dark, live: self.live, focus: if open { 1.0 } else { 0.0 }, hears, recognizes: self.look == Dots::Thinking && self.live.is_some(), works, level: 0.8, t: 0.4, words, asks, open, idle: !hears && !works && !open && self.live.is_none() && self.asks.is_none(), tall: self.tall, near: if self.near || self.text.as_ref().is_some_and(|t| !t.is_empty()) { 1.0 } else { 0.0 }, alpha: 1.0, fresh: true };
+            (_, self.tall) = view(ui, &show, self.text.as_mut().unwrap_or(&mut String::new()));
         }
     }
     let target = cpui::Offscreen::new(WINDOW.0 as f32, WINDOW.1 as f32, 2.0).map_err(|e| e.to_string())?.transparent(true);
-    save(path, (target, true), theme(), Shot(look, text.map(String::from)))
+    save(path, (target, true), theme(dark), Shot { dark, near, live, look, text: text.map(String::from), asks: asks.map(|(w, c)| (w.into(), c)), tall: Tall::ONE })
 }
 
 /// One frame of the panel with `c` in it, into a PNG.

@@ -7,7 +7,7 @@
 //!
 //! The folder also holds what the ear's process shows: the menu bar icon and the
 //! panel that drops from it on macOS (`menubar`, `panel`, `dots`, `face`), the icon
-//! by the clock on Windows (`tray`), and the face at hand on both (`hand`, `figure`,
+//! by the clock on Windows (`tray`), and the line at hand on both (`hand`, `tells`,
 //! `pet` on macOS, `pet_win` and `pet_view` on Windows).
 
 pub mod draw;
@@ -17,7 +17,7 @@ pub mod ink;
 mod ink_mac;
 #[cfg(target_os = "windows")]
 mod ink_win;
-mod letters;
+pub mod letters;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod flight;
 #[cfg(target_os = "macos")]
@@ -31,8 +31,7 @@ pub mod face;
 #[cfg(target_os = "macos")]
 mod panel;
 pub mod hand;
-#[cfg_attr(not(any(target_os = "macos", target_os = "windows")), allow(dead_code))]
-pub mod figure;
+pub mod tells;
 #[cfg(target_os = "macos")]
 pub mod pet;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
@@ -47,6 +46,8 @@ pub mod tray;
 mod pet_win;
 #[cfg(target_os = "windows")]
 mod pet_view;
+#[cfg(target_os = "windows")]
+mod words;
 
 use crate::{tr, trf};
 use crate::activity::{Activity, Phase};
@@ -206,6 +207,7 @@ pub fn cursor_out(act: &Activity) -> bool {
 pub fn work(act: &Activity) -> hand::Work {
     let just = |hold| act.phase_since.elapsed() < hold;
     let busy = act.in_control();
+    let since = act.stopped.as_ref().map_or(act.phase_since, |(_, at)| *at);
     let end = match act.phase {
         _ if busy => None,
         _ if act.stopped.as_ref().is_some_and(|(_, at)| at.elapsed() < STOPPED_HOLD) => Some((false, tr!("Stopped").to_string())),
@@ -214,36 +216,33 @@ pub fn work(act: &Activity) -> hand::Work {
         _ => None,
     };
     let done = act.phase == Phase::Done && end.is_some();
-    hand::Work { busy, out: cursor_out(act), asks: busy && act.waits, at: act.shown.as_ref().and_then(|s| s.place()), end, done, does: act.doing().map(|d| d.files) }
+    hand::Work { busy, out: cursor_out(act), asks: busy && act.waits, at: act.shown.as_ref().and_then(|s| s.place()), since: end.is_some().then_some(since), end, done, does: act.doing().map(|d| d.files) }
 }
 
-/// One figure at a time. With the plate living on the screen the cursor shows only the work
-/// itself; without it the cursor thinks too. A question and what there is to tell come in a
-/// bubble of the ear's, so the ear is asked now and then.
+/// One figure at a time. The agent's cursor shows only the work itself and its short “Done”;
+/// before the first deed and after the last the ear speaks, in the line on the screen or at the
+/// pointer (`tells`). So the ear is asked now and then whether it is there, and the settings
+/// where it speaks.
 #[derive(Default)]
-pub struct Yields(Option<(bool, bool, std::time::Instant)>);
+pub struct Yields(Option<(bool, std::time::Instant)>, Option<(bool, std::time::Instant)>);
 
 impl Yields {
     pub fn now(&mut self, act: &Activity) -> bool {
         if cursor_out(act) {
             return false;
         }
-        let (ear, stays) = match self.0 {
-            Some((ear, stays, at)) if at.elapsed() < Duration::from_secs(5) => (ear, stays),
-            _ => {
-                let ear = crate::ear::is_running();
-                let stays = ear && crate::engine::prefs::EnginePrefs::load().face_stays();
-                self.0 = Some((ear, stays, std::time::Instant::now()));
-                (ear, stays)
-            }
+        let fresh = |was: &mut Option<(bool, std::time::Instant)>, secs, look: fn() -> bool| match *was {
+            Some((is, at)) if at.elapsed() < Duration::from_secs(secs) => is,
+            _ => was.insert((look(), std::time::Instant::now())).0,
         };
-        ear && (stays || face_tells(act))
+        // the setting may be changed in the middle of a task
+        fresh(&mut self.0, 5, crate::ear::is_running) && (!says_done(act) || fresh(&mut self.1, 1, || crate::engine::prefs::EnginePrefs::load().face_stays()))
     }
 }
 
-/// A question, and everything after the work but its short “Done”.
-fn face_tells(act: &Activity) -> bool {
-    act.waits || !(act.in_control() || (act.phase == Phase::Done && act.phase_since.elapsed() < DONE_HOLD))
+/// The short “Done” after the work.
+fn says_done(act: &Activity) -> bool {
+    !act.in_control() && act.phase == Phase::Done && act.phase_since.elapsed() < DONE_HOLD
 }
 
 /// Where the agent's cursor is while a task goes on; None: with the system pointer.
@@ -439,14 +438,14 @@ mod tests {
         assert!(work(&a).busy && !cursor_out(&a), "it thinks in its own place");
         a.acted = true;
         assert!(cursor_out(&a), "also while it thinks between the steps");
-        assert!(!face_tells(&a));
         a.waits = true;
-        assert!(face_tells(&a) && !cursor_out(&a) && !work(&a).out && work(&a).asks, "the face asks");
+        assert!(!says_done(&a) && !cursor_out(&a) && !work(&a).out && work(&a).asks, "the face asks");
         a.waits = false;
         a.tasks = 0;
         a.set_phase(Phase::Done);
         let w = work(&a);
-        assert!(!w.out && w.done && w.end.is_some(), "the face tells the end");
+        assert!(!w.out && w.done && w.end.is_some() && w.since.is_some(), "the face tells the end");
+        assert!(says_done(&a), "and so does the cursor, where the face is not");
         a.phase_since = Instant::now() - Duration::from_secs(2);
         assert_eq!(work(&a).end, None);
     }

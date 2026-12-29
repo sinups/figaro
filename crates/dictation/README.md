@@ -9,6 +9,7 @@ Dictation as a separate module: a key in any app, recording, recognition on this
 - **Models are searched for only in the module's own folder.** Folders of other programs are not read.
 - **On Windows only `models.rs`, `quick.rs` and `text.rs` are built.** The window downloads the same models with them; the key, the recording and the recognition there are the program's own (`app/src/ear.rs`, `app/src/voice.rs`).
 - **Hearing early** (`session/early.rs`, `audio/pause.rs`). At a pause of 400 ms with the key still held, what was said by then is recognized in the background; if only the room is heard after it, that text answers when the key is let go. `cargo run --release -p figaro-dictation --example early -- recording.wav` shows how much sooner on a recording.
+- **Words while speaking** (`show_while_speaking`, `Status::so_far`). With an engine on this computer the recording is recognized anew about every 300 ms, more seldom when the engine is slower (`quick::shown_interval_ms`), up to 30 seconds of speech. It is only for showing: a recognition that decides the text cancels it.
 
 ## How it works
 

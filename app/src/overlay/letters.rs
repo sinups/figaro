@@ -166,6 +166,14 @@ fn lines(text: &str, most: f32) -> Vec<String> {
     out
 }
 
+/// The letters of `text` the hand cannot write. Without them a word would be another one.
+pub fn strange(text: &str) -> String {
+    let mut out: Vec<char> = text.chars().filter(|c| c.is_alphanumeric() && !hand().contains_key(c)).collect();
+    out.sort_unstable();
+    out.dedup();
+    out.into_iter().collect()
+}
+
 /// `text` in handwriting, a small letter `x` high, the lines no wider than `most`. What the
 /// hand cannot write (a picture, a letter of another alphabet) is left out.
 pub fn write(text: &str, x: f32, most: f32) -> Written {

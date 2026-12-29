@@ -43,10 +43,6 @@ pub struct Guard {
     planning: Option<Instant>,
     /// The task waits for the person's answer: their hands are free, Esc still counts.
     hands_free: bool,
-    /// The question is yes or no: the first Esc is the no, the next one stops.
-    asking: bool,
-    /// When that no came: the same press must not be taken for the second one.
-    declined: Option<Instant>,
     stopped: Option<(Why, Instant)>,
 }
 
@@ -80,13 +76,6 @@ impl Guard {
 
     pub fn hands_free(&mut self, yes: bool) {
         self.hands_free = yes;
-        self.asking = false;
-    }
-
-    /// A question that Esc answers with no.
-    pub fn ask(&mut self) {
-        self.hands_free = true;
-        self.asking = true;
     }
 
     /// May an `observe` or a `run` start? The reason when it may not.
@@ -120,16 +109,21 @@ impl Guard {
         true
     }
 
-    /// A drawing for the person is an answer: whoever made it plans nothing more.
-    pub fn answered(&mut self) {
-        self.planning = None;
+    /// A drawing for the person is an answer: whoever made it outside a task plans nothing
+    /// more. True when the work ended with it.
+    pub fn answered(&mut self) -> bool {
+        self.planning.take().is_some() && self.tasks == 0 && !self.running
     }
 
-    /// One Esc does one thing: while there is work to stop or a question to decline, it is
-    /// for that; only otherwise it wipes the drawing. Asked before `poll`.
+    /// Why nobody may go on, after a stop.
+    pub fn stopped(&self) -> Option<Why> {
+        self.stopped.map(|(why, _)| why)
+    }
+
+    /// One Esc does one thing: while there is work to stop, a question among it, it stops
+    /// that; only otherwise it wipes the drawing. Asked before `poll`.
     pub fn esc_is_free(&self, now: Instant) -> bool {
-        let same_press = |t: Instant| now.duration_since(t) < SAME_PRESS;
-        !self.in_control(now) && !self.stopped.is_some_and(|(_, t)| same_press(t)) && !self.declined.is_some_and(same_press)
+        !self.in_control(now) && !self.stopped.is_some_and(|(_, t)| now.duration_since(t) < SAME_PRESS)
     }
 
     /// Called many times a second. The reason when the person has just taken over.
@@ -139,13 +133,6 @@ impl Guard {
             return None;
         }
         let why = if i.esc {
-            if std::mem::take(&mut self.asking) {
-                self.declined = Some(now);
-                return None;
-            }
-            if self.declined.is_some_and(|t| now.duration_since(t) < SAME_PRESS) {
-                return None;
-            }
             Why::Esc
         } else if touch_too && self.tasks > 0 && !self.hands_free && i.touched {
             Why::UserInput
@@ -167,6 +154,8 @@ mod tests {
         assert!(g.esc_is_free(t), "nothing to stop");
         g.begin_task();
         assert!(!g.esc_is_free(t), "this one stops the work");
+        g.hands_free(true);
+        assert!(!g.esc_is_free(t), "also at a question");
         assert_eq!(g.poll(Input { esc: true, touched: false }, true, t), Some(Why::Esc));
         assert!(!g.esc_is_free(t + SAME_PRESS / 2), "still the same press");
         assert!(g.esc_is_free(t + SAME_PRESS * 2));
@@ -174,8 +163,10 @@ mod tests {
         let mut g = Guard::default();
         g.end(true, t);
         assert!(!g.esc_is_free(t));
-        g.answered();
-        assert!(g.esc_is_free(t));
+        assert!(g.answered() && g.esc_is_free(t));
+        g.begin_task();
+        g.end(true, t);
+        assert!(!g.answered() && !g.esc_is_free(t), "a task goes on");
     }
 
     const HOLD: Duration = Duration::from_secs(10);
@@ -267,17 +258,6 @@ mod tests {
         g.hands_free(true);
         assert_eq!(g.poll(KEY, true, t), None);
         assert_eq!(g.poll(ESC, true, t), Some(Why::Esc));
-    }
-
-    #[test]
-    fn esc_answers_no_and_twice_stops() {
-        let (mut g, t) = (Guard::default(), Instant::now());
-        g.begin_task();
-        g.ask();
-        assert_eq!(g.poll(ESC, true, t), None);
-        assert_eq!(g.poll(ESC, true, t + SAME_PRESS / 2), None, "the same press");
-        g.hands_free(false);
-        assert_eq!(g.poll(ESC, true, t + SAME_PRESS * 2), Some(Why::Esc));
     }
 
     #[test]

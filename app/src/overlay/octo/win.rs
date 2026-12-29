@@ -2,7 +2,7 @@
 //! another. Points of the desktop are pixels here, so it is as many times bigger as the
 //! person has set the size of everything.
 
-use super::{paint::View, Now, Painter, Play, Step};
+use super::{paint::View, Now, Octopus, Painter, Play, Step};
 use crate::engine::Rect;
 use crate::overlay::win::Layered;
 use windows_sys::Win32::Foundation::POINT;
@@ -44,7 +44,11 @@ impl Figure {
     pub fn new(filmed: bool, size: f64) -> Option<Figure> {
         let painter = Painter::new().map_err(|e| eprintln!("The octopus cannot be drawn: {}", e)).ok()?;
         let window = Layered::new(filmed).map_err(|e| eprintln!("The octopus has no window: {}", e)).ok()?;
-        Some(Figure { window, painter, play: Play::new(size), calm: false })
+        let mut figure = Figure { window, painter, play: Play::new(size), calm: false };
+        // the first picture takes much longer than the others: it is made before anyone waits for it
+        let (side, body) = (figure.play.side(), Octopus::new((0.0, 0.0), size));
+        figure.painter.picture(&body, &figure.play.paint, View { left: 0.0, top: 0.0, scale: 1.0 }, side, side)?;
+        Some(figure)
     }
 
     /// What the person chose.

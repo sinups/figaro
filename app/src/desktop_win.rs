@@ -846,6 +846,9 @@ pub mod talk_key {
     unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if code >= 0 && l != 0 {
             let k = &*(l as *const KBDLLHOOKSTRUCT);
+            if super::answer_key::takes(k, matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN), modifiers()) {
+                return 1;
+            }
             let keep = KEEP.load(Ordering::Relaxed);
             // a key already held is let go as it was taken, whatever is chosen since
             let ours = if down() { HELD.load(Ordering::Relaxed) } else { keep };
@@ -893,6 +896,187 @@ pub mod talk_key {
             assert_eq!(kept(false, false, true, false), (false, false));
             // another key chosen while it is held: the release is kept as the press was
             assert_eq!(kept(false, true, false, false), (true, false));
+        }
+    }
+}
+
+/// Enter while a question with buttons is on the screen, and Esc for an offer: the same as a
+/// click. The press is kept from the program in front, where Enter might send a message.
+///
+/// Somebody typing elsewhere must not say "yes" by accident: Enter counts a moment after the
+/// question appears and not while other keys are being pressed. After the answer it stays ours
+/// for a second, for an impatient second press. A program that presses it answers nothing.
+/// `overlay/keys.rs` does the same on a Mac.
+pub mod answer_key {
+    use std::sync::Mutex;
+    use windows_sys::Win32::System::SystemInformation::GetTickCount;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{KBDLLHOOKSTRUCT, LLKHF_INJECTED};
+
+    const ENTER: u32 = 0x0D;
+    const ESC: u32 = 0x1B;
+    /// Time to notice the question.
+    const NOTICE: u32 = 400;
+    /// Without other keys for this long, nobody is typing any more.
+    const QUIET: u32 = 1000;
+    /// How long Enter stays ours after the answer.
+    const AFTER: u32 = 1000;
+    /// Without a word from the card for this long, it is gone.
+    const GONE: u32 = 600;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Asks {
+        /// The agent waits for a yes.
+        Confirm,
+        /// Only an offer to go on: one other key, and Enter is the person's again.
+        GoOn,
+    }
+
+    /// Times are in milliseconds, as the system counts them.
+    #[derive(Debug)]
+    struct State {
+        /// What is asked, since when, and when the card was last there.
+        asks: Option<(Asks, u32, u32)>,
+        typed: Option<u32>,
+        answered: Option<u32>,
+        /// Enter (true: yes) or Esc.
+        pressed: Option<bool>,
+        /// This key went down for us, so its release is ours too.
+        held: u32,
+    }
+
+    static STATE: Mutex<State> = Mutex::new(State::NEW);
+
+    impl State {
+        const NEW: State = State { asks: None, typed: None, answered: None, pressed: None, held: 0 };
+
+        /// The card is on the screen, or not. `new`: it is another one than before.
+        fn shows(&mut self, asks: Option<Asks>, new: bool, now: u32) {
+            self.asks = asks.map(|a| match self.asks {
+                Some((was, since, _)) if was == a && !new => (a, since, now),
+                _ => (a, now, now),
+            });
+            if asks.is_none() {
+                self.pressed = None;
+            }
+        }
+
+        /// Whether this press or release is ours.
+        fn key(&mut self, vk: u32, down: bool, plain: bool, by_program: bool, now: u32) -> bool {
+            // the card may have been drawn after the press and before we are told of it
+            let past = |t: u32| (now.wrapping_sub(t) as i32).max(0) as u32;
+            if !down {
+                return self.held == vk && std::mem::take(&mut self.held) == vk;
+            }
+            if by_program {
+                return false;
+            }
+            if self.held == vk {
+                // it repeats while it is held
+                return true;
+            }
+            if vk == ENTER && plain && self.answered.is_some_and(|t| past(t) < AFTER) {
+                self.held = vk;
+                return true;
+            }
+            let there = self.asks.filter(|(_, _, seen)| past(*seen) < GONE);
+            if let Some((asks, since, _)) = there {
+                // a phrase begun before the question is ended with Enter too, and that is no "yes"
+                let theirs = self.typed.is_some_and(|t| if asks == Asks::GoOn { past(t) < past(since) } else { past(t) < QUIET });
+                let ours = vk == ENTER || (vk == ESC && asks == Asks::GoOn);
+                if ours && plain && !theirs && past(since) >= NOTICE && self.pressed.is_none() {
+                    (self.pressed, self.answered, self.held) = (Some(vk == ENTER), Some(now), vk);
+                    return true;
+                }
+            }
+            // a shortcut, or a modifier alone, is not typing
+            if plain && vk != ESC && !matches!(vk, 0x10..=0x14 | 0x5B | 0x5C | 0xA0..=0xA5) {
+                self.typed = Some(now);
+            }
+            false
+        }
+    }
+
+    /// Told with every picture of the card. True: Enter was pressed for it; false: Esc.
+    pub fn shows(asks: Option<Asks>, new: bool) -> Option<bool> {
+        let mut s = STATE.lock().unwrap();
+        // SAFETY: no arguments.
+        s.shows(asks, new, unsafe { GetTickCount() });
+        s.pressed.take()
+    }
+
+    /// `modifiers`: those that are down; Shift alone is a part of typing, but not of an answer.
+    pub(super) fn takes(k: &KBDLLHOOKSTRUCT, down: bool, modifiers: u32) -> bool {
+        const SHIFT: u32 = 4;
+        if k.vkCode == ENTER && modifiers == SHIFT {
+            return false;
+        }
+        // the hook must answer at once: nobody holds this for longer than a few assignments
+        STATE.lock().unwrap().key(k.vkCode, down, modifiers & !SHIFT == 0, k.flags & LLKHF_INJECTED != 0, k.time)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn asked(a: Asks) -> State {
+            let mut s = State::NEW;
+            s.shows(Some(a), true, 10_000);
+            s
+        }
+
+        /// The card is still there at `now`, and the key goes down.
+        fn press(s: &mut State, vk: u32, now: u32) -> bool {
+            let a = s.asks.map(|(a, _, _)| a);
+            s.shows(a, false, now);
+            s.key(vk, true, true, false, now)
+        }
+
+        #[test]
+        fn enter_says_yes_and_reaches_no_program() {
+            let mut s = asked(Asks::Confirm);
+            assert!(!press(&mut s, ENTER, 10_200) && s.pressed.is_none(), "too early to have read it");
+            let mut s = asked(Asks::Confirm);
+            assert!(press(&mut s, ENTER, 10_500) && s.pressed == Some(true));
+            assert!(s.key(ENTER, false, true, false, 10_550), "the release is kept as the press was");
+            s.shows(None, false, 10_600);
+            assert!(s.key(ENTER, true, true, false, 10_900), "an impatient second press sends nothing");
+            assert!(s.key(ENTER, false, true, false, 10_950));
+            assert!(!s.key(ENTER, true, true, false, 11_600), "and then it is theirs again");
+        }
+
+        #[test]
+        fn who_types_elsewhere_does_not_say_yes() {
+            let mut s = asked(Asks::Confirm);
+            assert!(!press(&mut s, 0x41, 10_600) && !press(&mut s, ENTER, 10_900));
+            assert!(press(&mut s, ENTER, 12_000), "it is quiet again");
+            // the message was begun before the question appeared, and Enter is to send it
+            let mut s = State::NEW;
+            assert!(!s.key(0x41, true, true, false, 9_900));
+            s.shows(Some(Asks::Confirm), true, 10_000);
+            assert!(!press(&mut s, ENTER, 10_450) && press(&mut s, ENTER, 11_500));
+            // with an offer one other key is enough
+            let mut s = asked(Asks::GoOn);
+            assert!(!press(&mut s, 0x41, 10_600) && !press(&mut s, ENTER, 14_000));
+        }
+
+        #[test]
+        fn a_program_a_shortcut_and_no_card_answer_nothing() {
+            let mut s = asked(Asks::Confirm);
+            assert!(!s.key(ENTER, true, true, true, 10_500) && !s.key(ENTER, true, false, false, 10_500));
+            assert!(!s.key(ENTER, true, true, false, 11_000), "the card is gone");
+            let mut s = asked(Asks::Confirm);
+            s.shows(Some(Asks::Confirm), false, 10_510);
+            assert!(s.key(ENTER, true, true, false, 10_500), "drawn between the press and the word of it");
+            let mut none = State::NEW;
+            assert!(!none.key(ENTER, true, true, false, 5));
+        }
+
+        #[test]
+        fn esc_closes_an_offer_but_a_question_is_the_pilots() {
+            let mut s = asked(Asks::GoOn);
+            assert!(press(&mut s, ESC, 10_500) && s.pressed == Some(false));
+            let mut s = asked(Asks::Confirm);
+            assert!(!press(&mut s, ESC, 10_500) && press(&mut s, ENTER, 10_600));
         }
     }
 }

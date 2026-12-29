@@ -57,11 +57,20 @@ fn windows_privacy() -> Option<String> {
 #[cfg(any(target_os = "windows", test))]
 pub const LONGEST: Duration = Duration::from_secs(10 * 60);
 
+/// What is recorded by now and its samples a second; 0: the microphone is not open yet.
+#[cfg(target_os = "windows")]
+#[derive(Clone, Default)]
+struct Sound {
+    samples: Arc<Mutex<Vec<i16>>>,
+    rate: Arc<AtomicU32>,
+}
+
 #[cfg(target_os = "windows")]
 pub struct Recorder {
     stop: Arc<AtomicBool>,
     /// Current input level 0..1000, for the waveform.
     pub level: Arc<AtomicU32>,
+    sound: Sound,
     handle: Option<JoinHandle<Result<(Vec<i16>, u32), String>>>,
 }
 
@@ -71,8 +80,43 @@ impl Recorder {
         let stop = Arc::new(AtomicBool::new(false));
         let level = Arc::new(AtomicU32::new(0));
         let (st, lv) = (stop.clone(), level.clone());
-        let handle = std::thread::spawn(move || record(st, lv));
-        Recorder { stop, level, handle: Some(handle) }
+        let sound = Sound::default();
+        let kept = sound.clone();
+        let handle = std::thread::spawn(move || record(st, lv, kept));
+        Recorder { stop, level, sound, handle: Some(handle) }
+    }
+
+    /// Tells the words of the recording while it goes on, until `over`. Only the program's own
+    /// recognition does it: it is quick, and nothing leaves this computer.
+    pub fn follow(&self, over: Arc<AtomicBool>, tell: impl Fn(&str) + Send + 'static) {
+        let Some(Recognizer::Quick(languages)) = recognizer(&crate::settings::Settings::load()) else { return };
+        let sound = self.sound.clone();
+        std::thread::spawn(move || {
+            let mut pause = 300;
+            while !over.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(pause));
+                let rate = sound.rate.load(Ordering::Relaxed);
+                // the microphone waits for this lock: a long recording is not copied
+                let samples = {
+                    let all = sound.samples.lock().unwrap();
+                    let long = all.len() as f32 / rate.max(1) as f32;
+                    if long > *dictation::quick::SHOWN_S.end() {
+                        return;
+                    }
+                    if rate == 0 || long < *dictation::quick::SHOWN_S.start() {
+                        continue;
+                    }
+                    all.clone()
+                };
+                let started = std::time::Instant::now();
+                let said = dictation::quick::transcribe(&languages, &[], &resample_16k(&samples, rate), &over, Duration::from_secs(20));
+                pause = dictation::quick::shown_interval_ms(started.elapsed().as_millis() as u64);
+                match said {
+                    Ok(text) if !over.load(Ordering::SeqCst) => tell(&words_said(&text)),
+                    _ => {}
+                }
+            }
+        });
     }
 
     /// Stop and return mono 16-bit samples with their sample rate.
@@ -83,14 +127,15 @@ impl Recorder {
 }
 
 #[cfg(target_os = "windows")]
-fn record(stop: Arc<AtomicBool>, level: Arc<AtomicU32>) -> Result<(Vec<i16>, u32), String> {
+fn record(stop: Arc<AtomicBool>, level: Arc<AtomicU32>, sound: Sound) -> Result<(Vec<i16>, u32), String> {
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or(tr!("No microphone found."))?;
     let cfg = device.default_input_config().map_err(|e| trf!("The microphone is not available: {}", e))?;
     let rate = cfg.sample_rate();
     let channels = cfg.channels() as usize;
     let most = rate as usize * LONGEST.as_secs() as usize;
-    let buf: Arc<Mutex<Vec<i16>>> = Arc::new(Mutex::new(Vec::new()));
+    let buf = sound.samples;
+    sound.rate.store(rate, Ordering::Relaxed);
     let stream = match cfg.sample_format() {
         cpal::SampleFormat::F32 => {
             let (b, l) = (buf.clone(), level.clone());

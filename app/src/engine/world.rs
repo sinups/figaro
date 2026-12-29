@@ -249,6 +249,10 @@ impl World {
     }
 
     fn click_at(&mut self, p: (f64, f64)) {
+        if self.behind.as_ref().is_some_and(|(r, _)| r.contains(p.0, p.1)) {
+            // another app's panel: it takes the click, the keys stay where they were
+            return;
+        }
         if MENU.contains(p.0, p.1) {
             self.menu_open = !self.menu_open;
             return;

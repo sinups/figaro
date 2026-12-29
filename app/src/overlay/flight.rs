@@ -18,6 +18,18 @@ pub fn drawn() -> bool {
     PLACE.lock().unwrap().is_some()
 }
 
+/// A task goes on: a character that is not out yet is made ready, or the first press would come
+/// before it.
+static SOON: AtomicBool = AtomicBool::new(false);
+
+pub fn set_soon(yes: bool) {
+    SOON.store(yes, Ordering::Relaxed);
+}
+
+pub fn soon() -> bool {
+    SOON.load(Ordering::Relaxed)
+}
+
 /// A character is on the screen: it is quicker than the drop.
 static SWIFT: AtomicBool = AtomicBool::new(false);
 

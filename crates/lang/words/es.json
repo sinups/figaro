@@ -75,13 +75,6 @@
  "pilot.not_yet": [
   "espera"
  ],
- "pilot.glad": [
-  "excelente",
-  "perfecto",
-  "genial",
-  "estupendo",
-  "fantástico"
- ],
  "pilot.not_glad": [
   "no",
   "pero",
@@ -145,6 +138,9 @@
   "basta",
   "cancela",
   "ya"
+ ],
+ "pilot.calls_off_kindly": [
+  "gracias"
  ],
  "pilot.calls_off_not_alone": [
   "ya"

@@ -1,9 +1,9 @@
-//! What drops from the menu bar icon at a click: a plate with Figaro's face and what goes
+//! What drops from the menu bar icon at a click: a plate with the octopus and what goes
 //! on now, tiles with icons, as in Control Centre,
 //! and a bar with the plan's limit and this program's own part of it. `menubar` decides
 //! when it is there and what it says.
 
-use super::face;
+use super::octo::Small;
 use super::menubar::AnswerButton;
 use crate::{tr, trf};
 use crate::usage::Usage;
@@ -37,7 +37,9 @@ const TILE: f64 = 56.0;
 const CARD: f64 = 80.0;
 /// How round the tiles are.
 pub(super) const ROUND: f64 = 16.0;
-const HERO: f64 = face::SIZE.1 as f64;
+const HERO: f64 = 92.0;
+/// How much of the first tile is left to the words.
+const WORDS: f64 = 164.0;
 const FOOT: f64 = 62.0;
 const UPDATE: f64 = 48.0;
 const REPORT: f64 = 48.0;
@@ -118,8 +120,8 @@ impl Painter<'_> {
         l
     }
 
-    fn icon(&self, symbol: &str, r: NSRect, size: f64, color: &NSColor) {
-        let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None) else { return };
+    fn icon(&self, symbol: &str, r: NSRect, size: f64, color: &NSColor) -> Retained<NSImageView> {
+        let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None).unwrap_or_default();
         // SAFETY: AppKit's own constant.
         let how = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, unsafe { NSFontWeightSemibold });
         let image = image.imageWithSymbolConfiguration(&how).unwrap_or(image);
@@ -127,6 +129,7 @@ impl Painter<'_> {
         v.setContentTintColor(Some(color));
         v.setFrame(r);
         self.root.addSubview(&v);
+        v
     }
 
     /// The whole of `r` can be clicked; `says` is for VoiceOver.
@@ -172,45 +175,37 @@ impl Painter<'_> {
         self.press(r, name, action).setToolTip(Some(&NSString::from_str(about)));
     }
 
-    /// What goes on now, beside the face; the returned view is for the face itself.
+    /// What goes on now, beside the octopus; the returned view is for the octopus itself.
     fn hero(&self, r: NSRect, says: &str, hint: Option<&str>) -> Retained<NSImageView> {
-        let colour = |c: [f32; 3]| {
-            let [r, g, b] = c.map(|v| v as f64 / 255.0);
-            NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
-        };
-        self.root.addSubview(&patch(self.mtm, r, ROUND, &colour(crate::logo::ORANGE)));
-        let picture = |image: Option<Retained<NSImage>>| {
-            let v = NSImageView::initWithFrame(NSImageView::alloc(self.mtm), r);
-            v.setImage(image.as_deref());
-            v.setAccessibilityElement(false);
-            self.root.addSubview(&v);
-            v
-        };
-        picture(super::mac::face_picture(&face::ground(ROUND as f32)));
-        let face = picture(None);
+        self.root.addSubview(&patch(self.mtm, r, ROUND, &tile_grey()));
+        // the octopus sits on the right, a little into the tile's edges: its picture has room for its arms
+        let place = rect(r.origin.x + WORDS + 14.0 + (r.size.width - WORDS - 14.0 - Small::SIDE) / 2.0, r.origin.y + 6.0, Small::SIDE, Small::SIDE);
+        let face = NSImageView::initWithFrame(NSImageView::alloc(self.mtm), place);
+        face.setAccessibilityElement(false);
+        self.root.addSubview(&face);
         // the key to hold is read at a glance; the outcome of a task is longer
         let size = if says.chars().count() <= 40 { 16.0 } else { 12.5 };
         let l = NSTextField::wrappingLabelWithString(&NSString::from_str(says), self.mtm);
         l.setSelectable(false);
         l.setFont(Some(&NSFont::systemFontOfSize_weight(size, unsafe { NSFontWeightSemibold })));
-        l.setTextColor(Some(&colour(crate::logo::CREAM)));
+        l.setTextColor(Some(&NSColor::labelColor()));
         l.setMaximumNumberOfLines(4);
         if let Some(c) = l.cell() {
             c.setTruncatesLastVisibleLine(true);
         }
         l.setToolTip(Some(&NSString::from_str(says)));
-        let w = face::WORDS as f64;
+        let w = WORDS;
         let h = l.sizeThatFits(NSSize::new(w, 400.0)).height.min(r.size.height - 12.0);
         let under = hint.map_or(0.0, |_| 20.0);
         let low = r.origin.y + ((r.size.height - h - under) / 2.0).round();
         l.setFrame(rect(r.origin.x + 16.0, low + under, w, h));
         self.root.addSubview(&l);
         if let Some(hint) = hint {
-            self.text(hint, rect(r.origin.x + 14.0, low, w + 4.0, 15.0), 11.5, false, &colour(crate::logo::CREAM)).setAlphaValue(0.85);
+            self.text(hint, rect(r.origin.x + 14.0, low, w + 4.0, 15.0), 11.5, false, &NSColor::secondaryLabelColor());
         }
         // SAFETY: plain `init` of a view.
         let plate: Retained<Plate> = unsafe { msg_send![Plate::alloc(self.mtm), init] };
-        self.place(plate.into_super(), r, tr!("Type to Figaro"), sel!(writeToIt:)).setToolTip(Some(&NSString::from_str(tr!("Click to type. Pull the face out to keep it on the screen"))));
+        self.place(plate.into_super(), r, tr!("Type to Figaro"), sel!(writeToIt:)).setToolTip(Some(&NSString::from_str(tr!("Click to type. Pull the octopus out to keep the line on the screen"))));
         face
     }
 
@@ -300,18 +295,60 @@ pub fn field(mtm: MainThreadMarker, hint: &str, target: &AnyObject) -> Retained<
     f
 }
 
-/// Puts the line to type in at `r`, with a button that does the same as Return.
-pub(super) fn entry(mtm: MainThreadMarker, root: &NSView, r: NSRect, field: &NSTextField, target: &AnyObject) {
+/// The button at the end of the line: it speaks while nothing is typed, sends what is typed, and
+/// ends the recording.
+pub struct End {
+    behind: Retained<NSBox>,
+    icons: [Retained<NSImageView>; 3],
+    button: Retained<AnswerButton>,
+    now: std::cell::Cell<usize>,
+}
+
+impl End {
+    /// `typed`: there is something to send; `hears`: the voice is being recorded.
+    pub fn show(&self, typed: bool, hears: bool) {
+        let k = if hears { 2 } else if typed { 1 } else { 0 };
+        if self.now.replace(k) == k {
+            return;
+        }
+        self.behind.setHidden(k == 0);
+        self.behind.setFillColor(&*if k == 1 { orange() } else { NSColor::labelColor() });
+        for (n, i) in self.icons.iter().enumerate() {
+            i.setHidden(n != k);
+        }
+        let (says, action) = [(tr!("Speak"), sel!(talkAnswer:)), (tr!("Send  ↩"), sel!(sendTyped:)), (tr!("That is all, carry it out"), sel!(talkAnswer:))][k];
+        self.button.setAccessibilityLabel(Some(&NSString::from_str(says)));
+        self.button.setToolTip(Some(&NSString::from_str(says)));
+        // SAFETY: the delegate's own methods.
+        unsafe { self.button.setAction(Some(action)) };
+    }
+}
+
+/// The colour of what is pressed: the same as on the line at hand.
+pub(super) fn orange() -> Retained<NSColor> {
+    let [r, g, b] = crate::logo::ORANGE.map(|v| v as f64 / 255.0);
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+}
+
+/// Puts the line to type in at `r`, with its button.
+pub(super) fn entry(mtm: MainThreadMarker, root: &NSView, r: NSRect, field: &NSTextField, target: &AnyObject) -> End {
     const SEND: f64 = 26.0;
     let (x, y, w) = (r.origin.x, r.origin.y, r.size.width);
     field.setFrame(rect(x + 12.0, y + (ENTRY - 18.0) / 2.0, w - SEND - 28.0, 18.0));
-    root.addSubview(&patch(mtm, r, ROUND, &tile_grey()));
+    root.addSubview(&patch(mtm, r, ENTRY / 2.0, &tile_grey()));
     root.addSubview(field);
     let p = Painter { mtm, root, target };
     let at = rect(x + w - SEND - 7.0, y + (ENTRY - SEND) / 2.0, SEND, SEND);
-    root.addSubview(&patch(mtm, at, SEND / 2.0, &NSColor::controlAccentColor()));
-    p.icon("arrow.up", at, 12.0, &NSColor::whiteColor());
-    p.press(at, tr!("Send"), sel!(sendTyped:)).setToolTip(Some(&NSString::from_str(tr!("Send  ↩"))));
+    let behind = patch(mtm, at, SEND / 2.0, &orange());
+    root.addSubview(&behind);
+    let icons = [
+        p.icon("mic", at, 13.0, &NSColor::labelColor()),
+        p.icon("arrow.up", at, 12.0, &NSColor::whiteColor()),
+        p.icon("stop.fill", at, 9.0, &NSColor::textBackgroundColor()),
+    ];
+    let end = End { behind, icons, button: p.press(at, "", sel!(sendTyped:)), now: std::cell::Cell::new(9) };
+    end.show(false, false);
+    end
 }
 
 /// The widths of all that is used and of our own part, on a bar `w` wide. Ours is never

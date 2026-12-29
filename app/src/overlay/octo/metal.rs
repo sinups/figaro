@@ -16,6 +16,12 @@ pub struct Painter {
     program: Any<dyn MTLComputePipelineState>,
 }
 
+/// Whether this Mac has what it is drawn with.
+pub fn drawable() -> bool {
+    static HAS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *HAS.get_or_init(|| MTLCreateSystemDefaultDevice().is_some())
+}
+
 impl Painter {
     /// Err: this Mac cannot draw it, and the usual cursor stays.
     pub fn new() -> Result<Painter, String> {

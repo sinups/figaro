@@ -92,6 +92,8 @@ struct Ctx {
     busy: Mutex<()>,
     stop: Arc<AtomicBool>,
     hub: Arc<super::frames::FrameHub>,
+    /// The frame a client was last shown: a drawing that names none is meant for it.
+    looked: Mutex<Option<Arc<super::frames::FrameMeta>>>,
     next_token: AtomicU64,
     last_activity: AtomicU64,
     started: Instant,
@@ -262,6 +264,7 @@ pub fn serve(args: &[String]) -> i32 {
         subscriber,
         watchers,
         busy: Mutex::new(()),
+        looked: Mutex::default(),
         stop,
         hub,
         next_token: AtomicU64::new(1),
@@ -286,7 +289,8 @@ pub fn serve(args: &[String]) -> i32 {
         std::thread::spawn(move || loop {
             std::thread::sleep(Duration::from_secs(15));
             let idle = now_s().saturating_sub(c.last_activity.load(Ordering::Relaxed));
-            if idle >= c.idle_exit_min * 60 && c.busy.try_lock().is_ok() {
+            // a drawing the person looks at would go with the engine
+            if idle >= c.idle_exit_min * 60 && !crate::overlay::ink::sheet().shown() && c.busy.try_lock().is_ok() {
                 eprintln!("Idle for {} min, exiting.", c.idle_exit_min);
                 shutdown(&c);
             }
@@ -487,13 +491,14 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 ctx.speech.begin_task();
             }
             let _ = out.write_all(line(&serde_json::json!({"type":"task","on":true})).as_bytes());
+            let mut well = false;
             for l in reader.lines().map_while(Result::ok) {
                 // a question to the person: their mouse and keys are theirs for now
                 let v = serde_json::from_str::<serde_json::Value>(&l).unwrap_or_default();
                 match v.get("hands").and_then(|h| h.as_str()) {
                     Some("free") => {
                         let mut g = ctx.guard.lock().unwrap();
-                        if v.get("yes_no").and_then(|y| y.as_bool()).unwrap_or(false) { g.ask() } else { g.hands_free(true) }
+                        g.hands_free(true);
                         drop(g);
                         // the agent's cursor waits on what the question is about
                         ctx.watchers.send(&serde_json::json!({"type":"asking","on":true,"frame":v.get("frame")}));
@@ -509,7 +514,10 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                     // work without the mouse and the keys: only to be shown, nobody waits for it
                     Some("does") => ctx.watchers.send(&serde_json::json!({"type":"does","act":v.get("act"),"text":v.get("text")})),
                     // the task is over; its connection may not say so on Windows
-                    Some("off") => break,
+                    Some("off") => {
+                        well = v["well"] == true;
+                        break;
+                    }
                     _ => {}
                 }
                 ctx.touch();
@@ -520,7 +528,7 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
             {
                 let mut tasks = ctx.tasks.lock().unwrap();
                 tasks.retain(|(i, _)| *i != id);
-                ctx.watchers.send(&serde_json::json!({"type":"task","on":false}));
+                ctx.watchers.send(&serde_json::json!({"type":"task","on":false,"well":well}));
             }
             ctx.guard.lock().unwrap().end_task();
             let _ = ctx.tx.lock().unwrap().send(Inbound::Release);
@@ -534,12 +542,19 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
         }
         // rings, arrows and words over the screen; nothing under them is touched
         "draw" => {
-            let answer = match draw(&req, &ctx.hub) {
-                Ok(changed) => {
-                    ctx.guard.lock().unwrap().answered();
-                    serde_json::json!({"type":"ok","changed":changed})
-                }
-                Err(why) => serde_json::json!({"type":"error","message":why}),
+            let wipes = req["marks"].as_array().is_some_and(|m| m.is_empty());
+            let stopped = ctx.guard.lock().unwrap().stopped().filter(|_| !wipes);
+            let answer = match stopped {
+                Some(why) => serde_json::json!({"type":"stopped","why":why.name(),"message":STOPPED}),
+                None => match draw(&req, &ctx) {
+                    Ok(changed) => {
+                        if !wipes && ctx.guard.lock().unwrap().answered() {
+                            ctx.watchers.send(&serde_json::json!({"type":"answered"}));
+                        }
+                        serde_json::json!({"type":"ok","changed":changed})
+                    }
+                    Err(why) => serde_json::json!({"type":"error","message":why}),
+                },
             };
             let _ = out.write_all(line(&answer).as_bytes());
         }
@@ -560,8 +575,7 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 // under the guard's lock: a stop that comes now is not lost
                 let mut g = ctx.guard.lock().unwrap();
                 if let Err(why) = g.begin(cmd == "run", Instant::now()) {
-                    let msg = "The person stopped the work. Do not go on unless they ask.";
-                    let _ = out.write_all(line(&serde_json::json!({"type":"stopped","why":why.name(),"message":msg})).as_bytes());
+                    let _ = out.write_all(line(&serde_json::json!({"type":"stopped","why":why.name(),"message":STOPPED})).as_bytes());
                     return;
                 }
                 // a stop from an earlier run (Esc, ⌘⇧., `engine stop`) ends with that run
@@ -654,6 +668,9 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 if client_gone {
                     continue;
                 }
+                if let Outbound::Frame { frame_id, .. } = &o {
+                    *ctx.looked.lock().unwrap() = ctx.hub.meta(*frame_id);
+                }
                 if let Ok(s) = serde_json::to_string(&o) {
                     if out.write_all(format!("{}\n", s).as_bytes()).is_err() {
                         // the caller is gone (Ctrl-C): nobody watches the run any more, stop it
@@ -679,21 +696,26 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
     }
 }
 
+const STOPPED: &str = "The person stopped the work. Do not go on unless they ask.";
+
 /// Puts up the marks of a `draw` request, given in the pixels of its frame, in place of the
-/// drawing before; none: wipes it. False: there was nothing to wipe.
-fn draw(req: &serde_json::Value, hub: &Arc<super::frames::FrameHub>) -> Result<bool, String> {
+/// drawing before; none: wipes it, with `seen` only one that is not hidden now. False: there was
+/// nothing to wipe.
+fn draw(req: &serde_json::Value, ctx: &Ctx) -> Result<bool, String> {
     use crate::overlay::{follow, ink};
     let marks: Vec<ink::Mark> = serde_json::from_value(req["marks"].clone()).map_err(|e| format!("Not a drawing: {}", e))?;
     if marks.is_empty() {
-        return Ok(ink::wipe());
+        return Ok(if req["seen"] == true { ink::wipe_seen() } else { ink::wipe() });
     }
     if let Some(m) = marks.iter().find(|m| !m.whole()) {
         return Err(format!("{:?} has not the numbers it needs: a box is [x0,y0,x1,y1], a point [x,y]", m.kind));
     }
+    let hub = &ctx.hub;
+    let looked = ctx.looked.lock().unwrap().clone();
     let now = hub.fresh(hub.clock().now_us().saturating_sub(150_000), Duration::from_millis(500))?;
     let seen = match req["frame_id"].as_u64() {
-        Some(id) => hub.meta(id).ok_or("that frame is too old: look again")?,
-        None => now.meta.clone(),
+        Some(id) => looked.filter(|m| m.id == id).or_else(|| hub.meta(id)).ok_or("that frame is too old: look again")?,
+        None => looked.unwrap_or_else(|| now.meta.clone()),
     };
     let point = |x: f64, y: f64| seen.map.to_points(x, y);
     let marks: Vec<ink::Mark> = marks
@@ -704,13 +726,19 @@ fn draw(req: &serde_json::Value, hub: &Arc<super::frames::FrameHub>) -> Result<b
             ink::Mark { at, from: m.from.map(|p| point(p[0], p[1]).into()), ..m }
         })
         .collect();
+    let shown = seen.display_rect();
+    let marks = marks.iter().map(|m| m.within(&shown).ok_or_else(|| format!("{:?} is outside the screenshot", m.kind))).collect::<Result<Vec<_>, _>>()?;
     // the screen may have gone on while the model thought
     if !still_there(&marks, &seen, &now.meta) {
         return Err(MOVED.into());
     }
     let screen = now.meta.display_rect();
     let busy = ink::Busy::new(&now.rgb, screen);
-    let number = ink::put_up(ink::lay(&marks, screen, &busy, ink::unit(), crate::tr!("Esc: wipe it off")));
+    let layout = ink::lay(&marks, screen, &busy, ink::unit(), crate::tr!("Esc: wipe it off"));
+    if layout.crowded {
+        return Err("there is no room for so many words: fewer marks or shorter words".into());
+    }
+    let number = ink::put_up(layout);
     follow::begin(number, now, hub.clone());
     Ok(true)
 }
@@ -910,7 +938,16 @@ pub(crate) fn request_reveal(name: &str) -> Result<UnixStream, String> {
 /// Draws `marks`, in the pixels of frame `frame_id` or of the latest one, over the screen;
 /// an empty list wipes the drawing. False: there was none.
 pub(crate) fn request_draw(marks: &[crate::overlay::ink::Mark], frame_id: Option<u64>) -> Result<bool, String> {
-    let s = send_request(&serde_json::json!({ "cmd": "draw", "marks": marks, "frame_id": frame_id }), !marks.is_empty())?;
+    draw_request(&serde_json::json!({ "cmd": "draw", "marks": marks, "frame_id": frame_id }), !marks.is_empty())
+}
+
+/// Wipes the drawing if the person sees it now; one hidden with its page is not what they mean.
+pub(crate) fn request_wipe_seen() -> Result<bool, String> {
+    draw_request(&serde_json::json!({ "cmd": "draw", "marks": [], "seen": true }), false)
+}
+
+fn draw_request(req: &serde_json::Value, autostart: bool) -> Result<bool, String> {
+    let s = send_request(req, autostart)?;
     let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
     let mut l = String::new();
     BufReader::new(s).read_line(&mut l).map_err(|e| e.to_string())?;
@@ -1244,6 +1281,7 @@ mod tests {
             subscriber,
             watchers: Watchers::default(),
             busy: Mutex::new(()),
+            looked: Mutex::default(),
             stop,
             hub,
             next_token: AtomicU64::new(1),
@@ -1311,6 +1349,8 @@ mod tests {
         }
         drop(task);
         assert_eq!(next(&mut ask(&ctx, &[r#"{"cmd":"observe"}"#, END]))["type"], "stopped", "the task is over, the stop is not");
+        assert_eq!(next(&mut ask(&ctx, &[r#"{"cmd":"draw","marks":[{"kind":"circle","at":[1,2,30,40]}]}"#, END]))["type"], "stopped", "nor does it draw");
+        assert_eq!(next(&mut ask(&ctx, &[r#"{"cmd":"draw","marks":[]}"#, END]))["type"], "ok", "wiping is no work");
         // a new task does
         let mut again = ask(&ctx, &[r#"{"cmd":"task"}"#]);
         assert_eq!(next(&mut again)["type"], "task");

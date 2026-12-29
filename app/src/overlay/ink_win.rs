@@ -23,6 +23,10 @@ impl Pane for WinPane {
         1.0
     }
 
+    fn film(&mut self) {
+        self.window.film(EnginePrefs::load().recorded);
+    }
+
     fn put(&mut self, at: (f64, f64), picture: Option<Picture>, _: f32, alpha: f32) {
         let alpha = (alpha * 255.0) as u8;
         let at = POINT { x: at.0.round() as i32, y: at.1.round() as i32 };

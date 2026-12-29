@@ -2,6 +2,7 @@
 //! the list's number, by its name or by pixels of the screenshot. `overlay/ink.rs` draws them.
 
 use crate::overlay::ink::{Ink, Kind, Mark};
+use crate::overlay::letters;
 use serde_json::Value;
 
 const KINDS: [(&str, Kind); 9] = [
@@ -28,6 +29,10 @@ pub fn mark(v: &Value, frame: &Value) -> Result<Mark, String> {
         (Value::String(name), _) => crate::ground::place_of(name, frame)?.to_vec(),
         _ => return Err(format!("no place to draw at in {}", v)),
     };
+    let strange = letters::strange(&text);
+    if !strange.is_empty() {
+        return Err(format!("the hand has no letters «{}»: draw without \"text\" and say it in the answer", strange));
+    }
     let from = numbers(&v["from"]).and_then(|p| <[f64; 2]>::try_from(p).ok());
     let color = serde_json::from_value::<Ink>(v["color"].clone()).unwrap_or_default();
     let m = Mark { kind, at, from, text, color };
@@ -37,6 +42,10 @@ pub fn mark(v: &Value, frame: &Value) -> Result<Mark, String> {
 /// Draws what a `draw` line says over `frame`; no marks: wipes the drawing.
 pub fn draw(marks: &[Value], frame: &Value) -> Result<(), String> {
     let marks = marks.iter().map(|m| mark(m, frame)).collect::<Result<Vec<_>, _>>()?;
+    // the made-up screens of a comparison are not on any display
+    if crate::compare::on() {
+        return Ok(());
+    }
     crate::engine::daemon::request_draw(&marks, frame["frame_id"].as_u64()).map(|_| ())
 }
 
@@ -47,9 +56,9 @@ pub fn asks_wipe(phrase: &str) -> bool {
     lang::words("ink.wipe").contains(&said.join(" ").as_str())
 }
 
-/// Wipes the drawing; false: there was none.
+/// Wipes the drawing the person sees; false: there is none.
 pub fn wipe() -> bool {
-    crate::engine::daemon::request_draw(&[], None).unwrap_or(false)
+    crate::engine::daemon::request_wipe_seen().unwrap_or(false)
 }
 
 #[cfg(test)]
@@ -74,6 +83,9 @@ mod tests {
         assert!(at(json!({"write": [5, 6]})).is_err(), "no words");
         assert!(at(json!({"circle": [1, 2, 3]})).is_err());
         assert!(at(json!({"do": "click 1,2"})).is_err());
+        assert!(at(json!("«Phone»")).is_err());
+        assert!(at(json!({"write": [5, 6], "text": "Натисніть"})).is_err(), "it would be misspelled");
+        assert!(at(json!({"write": [5, 6], "text": "Нажмите → “OK” ✨"})).is_ok(), "a sign more or less is no matter");
         assert_eq!(mark(&json!({"cross": [0, 0, 9, 9], "color": "blue"}), &frame).map(|m| m.color), Ok(Ink::Blue));
         assert_eq!(mark(&json!({"cross": [0, 0, 9, 9], "color": "teal"}), &frame).map(|m| m.color), Ok(Ink::Green));
     }

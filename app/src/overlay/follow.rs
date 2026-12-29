@@ -135,16 +135,22 @@ impl Print {
 
 }
 
-/// The window seen at this point of the desktop, by its number.
+/// The windows as they lie now: which one is seen at a point of the desktop, by its number.
 #[cfg(target_os = "macos")]
-fn window_at((x, y): (f64, f64)) -> Option<u64> {
-    crate::desktop::windows().into_iter().find(|w| w.shown && w.frame.contains(x, y)).map(|w| u64::from(w.id))
+fn windows_now() -> impl Fn((f64, f64)) -> Option<u64> {
+    let all = crate::desktop::windows();
+    move |(x, y)| all.iter().find(|w| w.shown && w.frame.contains(x, y)).map(|w| u64::from(w.id))
 }
 
 /// Where the window is; None once it is closed.
 #[cfg(target_os = "macos")]
 fn frame_of(id: u64) -> Option<Rect> {
     crate::desktop::window(id as u32).map(|w| w.frame)
+}
+
+#[cfg(target_os = "windows")]
+fn windows_now() -> impl Fn((f64, f64)) -> Option<u64> {
+    window_at
 }
 
 #[cfg(target_os = "windows")]
@@ -169,8 +175,8 @@ fn frame_of(id: u64) -> Option<Rect> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn window_at(_: (f64, f64)) -> Option<u64> {
-    None
+fn windows_now() -> impl Fn((f64, f64)) -> Option<u64> {
+    |_| None
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -189,7 +195,8 @@ pub fn begin(n: u64, was: Frame, hub: Arc<FrameHub>) {
     let Some(l) = ink::sheet().layout.clone() else { return };
     let Some(about) = l.about.iter().copied().reduce(|a, b| a.union(&b)) else { return };
     // each mark in its window; the drawing moves with that of the first
-    let spots: Vec<_> = l.about.iter().map(|r| (r.center(), window_at(r.center()))).collect();
+    let at_first = windows_now();
+    let spots: Vec<_> = l.about.iter().map(|r| (r.center(), at_first(r.center()))).collect();
     let on = spots.first().and_then(|s| s.1).and_then(|id| Some((id, frame_of(id)?)));
     std::thread::spawn(move || {
         let img = &was.rgb;
@@ -207,6 +214,8 @@ pub fn begin(n: u64, was: Frame, hub: Arc<FrameHub>) {
         let one = was.meta.display_rect().height() / h;
         let (mut last, mut seen_id, mut lost) = (0i64, was.meta.id, None::<Instant>);
         let (mut window_went, mut window_was) = (0i64, (0.0, 0.0));
+        // what the last frame of this display told, and when the window was last looked at
+        let (mut page_there, mut asked) = (true, Instant::now());
         loop {
             std::thread::sleep(Duration::from_millis(30));
             {
@@ -215,17 +224,36 @@ pub fn begin(n: u64, was: Frame, hub: Arc<FrameHub>) {
                     return;
                 }
             }
-            let Some(f) = hub.latest().filter(|f| f.meta.id != seen_id) else { continue };
-            seen_id = f.meta.id;
-            // the window itself, first: the page is looked for where it has gone
-            let moved = match &on {
+            // how far the window itself has gone; None: closed, or put away
+            let window_moved = || match &on {
                 None => Some((0.0, 0.0)),
                 Some((id, o)) => frame_of(*id).map(|w| (w.x0 - o.x0, w.y0 - o.y0)),
             };
-            // the person works on the other display: this one is not looked at
-            if !f.meta.same_display(&was.meta) {
+            let Some(f) = hub.latest().filter(|f| f.meta.id != seen_id && f.meta.same_display(&was.meta)) else {
+                // no picture of this display: the person works on the other one, or nothing is
+                // grabbed. The page cannot be looked at, but its window can.
+                if asked.elapsed() < Duration::from_millis(150) {
+                    continue;
+                }
+                asked = Instant::now();
+                let shift = ink::sheet().shift;
+                let stays = window_moved() == Some(window_was) && uncovered(&spots, shift, windows_now());
+                let mut s = ink::sheet();
+                if s.n != n {
+                    return;
+                }
+                s.seen = page_there && stays;
+                if s.seen {
+                    lost = None;
+                } else if lost.get_or_insert_with(Instant::now).elapsed() > FORGET {
+                    s.layout = None;
+                    return;
+                }
                 continue;
-            }
+            };
+            (seen_id, asked) = (f.meta.id, Instant::now());
+            // the window itself, first: the page is looked for where it has gone
+            let moved = window_moved();
             // closed, or put away: the system does not tell which, and it may come back
             let there = moved.is_some();
             let moved = moved.unwrap_or(window_was);
@@ -236,7 +264,7 @@ pub fn begin(n: u64, was: Frame, hub: Arc<FrameHub>) {
             let now = rows(&f.rgb, at(x.0), at(x.1));
             let went = (moved.1 / one).round() as i64;
             let guess = last + went - std::mem::replace(&mut window_went, went);
-            let found = print.find(&now, guess).filter(|by| there && uncovered(&spots, (moved.0, *by as f64 * one), window_at));
+            let found = print.find(&now, guess).filter(|by| there && uncovered(&spots, (moved.0, *by as f64 * one), windows_now()));
             let mut s = ink::sheet();
             if s.n != n {
                 return;
@@ -251,12 +279,14 @@ pub fn begin(n: u64, was: Frame, hub: Arc<FrameHub>) {
                         let v = Rect::new(o.x0 + moved.0, o.y0 + moved.1, o.x1 + moved.0, o.y1 + moved.1);
                         v.contains(c.0 + s.shift.0, c.1 + s.shift.1)
                     });
+                    page_there = s.seen;
                 }
                 None => {
                     // one odd frame in the middle of a scroll is not a page gone
                     let since = lost.get_or_insert_with(Instant::now).elapsed();
                     if since > Duration::from_millis(60) {
                         s.seen = false;
+                        page_there = false;
                     }
                     if since > FORGET {
                         s.layout = None;

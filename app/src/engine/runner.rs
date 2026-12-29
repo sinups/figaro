@@ -17,6 +17,21 @@ use std::sync::mpsc::Receiver;
 use std::sync::Arc;
 use std::time::Duration;
 
+const ONE_LINE: &str = "This field cannot take several lines in one step: click it and use text.";
+
+/// How long after a click typing is still meant for the place clicked.
+const CLICK_COUNTS: Duration = Duration::from_secs(30);
+
+/// Text, or a key that would change a field; not Escape, nor a shortcut, which may be meant for
+/// any program.
+fn types_into_field(cmd: &Command) -> bool {
+    match cmd {
+        Command::Text(_) => true,
+        Command::Key(k) => !k.iter().any(|n| matches!(n.to_ascii_lowercase().as_str(), "escape" | "esc" | "cmd" | "command" | "ctrl" | "control" | "alt" | "option" | "opt" | "fn")),
+        _ => false,
+    }
+}
+
 /// A short rest between landing on the target and the press.
 const LANDED: Duration = Duration::from_millis(40);
 /// A click that changes this many tiles has opened something.
@@ -187,6 +202,9 @@ pub struct Engine {
     /// The screen right before the last step acted.
     before_act: Option<Arc<FrameMeta>>,
     aim_pt: Option<(f64, f64)>,
+    /// The last click, when nothing was typed since: where, when, and the field that
+    /// had the keys before it.
+    clicked: Option<((f64, f64), std::time::Instant, Option<Rect>)>,
     /// The screen before the last click, if that click opened something (a menu, a
     /// list), and where it was made.
     opened: Option<(Arc<FrameMeta>, (f64, f64))>,
@@ -255,6 +273,7 @@ impl Engine {
             filled: None,
             opened: None,
             aim_pt: None,
+            clicked: None,
             menu_from: None,
             input_watch: None,
             checks: Vec::new(),
@@ -805,8 +824,8 @@ impl Engine {
     /// in one step all the same. Only after looking at what the click led to.
     fn fill_by_hand(&mut self, x: f64, y: f64, text: &str, dec: &FrameMeta) -> Result<String, ExecError> {
         let no = |m: &str| Err(ExecError::Failed(m.into()));
-        if text.contains('\n') {
-            return no("This field cannot take several lines in one step: click it and use text.");
+        if text.contains('\n') && !cfg!(target_os = "windows") {
+            return no(ONE_LINE);
         }
         self.act.run(&Command::Click { button: Button::Left, count: 1, at: Some((x, y)) }, &dec.map)?;
         let pt = dec.map.to_points(x, y);
@@ -830,13 +849,17 @@ impl Engine {
         let before = s.focused_value.clone().unwrap_or_default();
         // a password field does not tell what it holds
         let holds = !before.is_empty() || s.secure_field;
-        super::probes::may_fill(&s.focused_role, &before, text).map_err(ExecError::Failed)?;
+        let lines = text.contains('\n');
+        if lines && !s.several_lines {
+            return no(ONE_LINE);
+        }
+        super::probes::may_fill(if lines { "AXTextArea" } else { &s.focused_role }, &before, text).map_err(ExecError::Failed)?;
         // a field that tells nothing of its text may hold a whole document: nothing is selected there
         if holds {
             self.act.run(&Command::Key(vec!["cmd".into(), "a".into()]), &dec.map)?;
         }
         if !text.is_empty() {
-            self.act.run(&Command::Text(text.into()), &dec.map)?;
+            self.type_lines(text, dec)?;
         } else if holds {
             self.act.run(&Command::Key(vec!["delete".into()]), &dec.map)?;
         }
@@ -845,7 +868,7 @@ impl Engine {
         if now.as_ref().is_some_and(|v| super::probes::lost_letters(v, text)) {
             self.act.run(&Command::Key(vec!["cmd".into(), "a".into()]), &dec.map)?;
             std::thread::sleep(Duration::from_millis(60));
-            self.act.run(&Command::Text(text.into()), &dec.map)?;
+            self.type_lines(text, dec)?;
             now = self.typed(text);
         }
         if let Some(field) = s.focused_frame {
@@ -859,6 +882,19 @@ impl Engine {
             Some(v) if v == before && !before.is_empty() => no("The text did not go into the field; look again."),
             _ => Ok("typed into the field; it does not tell what it holds, so look".into()),
         }
+    }
+
+    /// Between lines goes Shift with Return: in many pages Return alone sends what is written.
+    fn type_lines(&mut self, text: &str, dec: &FrameMeta) -> Result<(), ExecError> {
+        for (k, line) in text.split('\n').enumerate() {
+            if k > 0 {
+                self.act.run(&Command::Key(vec!["shift".into(), "return".into()]), &dec.map)?;
+            }
+            if !line.is_empty() {
+                self.act.run(&Command::Text(line.into()), &dec.map)?;
+            }
+        }
+        Ok(())
     }
 
     /// The browser's own list of what was typed in other forms, closed: it lies over the
@@ -1534,6 +1570,25 @@ impl Engine {
         ))
     }
 
+    /// A click into a panel that floats over the other programs may leave the keys where they
+    /// were: what is typed next would go into the wrong program, and be found there. The bundle
+    /// id of the clicked program, when that is so.
+    fn keys_stayed(&mut self, cmd: &Command) -> Option<String> {
+        // on Windows a program's window has other names than its process
+        if !cfg!(target_os = "macos") || !types_into_field(cmd) {
+            return None;
+        }
+        let (pt, _, had) = self.clicked.filter(|c| c.1.elapsed() < CLICK_COUNTS)?;
+        let now = self.ax.snapshot().ok()?;
+        let field = now.focused_frame.filter(|_| now.text_role())?;
+        if had != Some(field) || field.contains(pt.0, pt.1) {
+            return None;
+        }
+        // asked now, not at the click: a list that closed since is not in the way
+        let under = self.ax.element_at(pt).ok().flatten()?.bundle;
+        super::probes::other_program(&under, &now.bundle).then_some(under)
+    }
+
     /// Read-only predicate polling shared by preconditions and postconditions.
     /// Unknown observations remain uncertain; they are never proof of absence.
     fn wait_checks(&mut self, conditions: &[Expect], dec: &FrameMeta, display: Rect, timeout_ms: u64, before: bool) -> Result<(), Failure> {
@@ -1782,6 +1837,12 @@ impl Engine {
         if let Some(f) = self.forbidden_target(&cmd, &dec) {
             return self.fail_scenario(step, &text, f, Some((dec.id, Some(cur.meta.id), None)), m);
         }
+        if let Some(app) = self.keys_stayed(&cmd) {
+            let to = pre_ax.as_ref().map(|s| s.app.clone()).unwrap_or_default();
+            let msg = format!("Nothing was typed: the last click was in a window of {}, but the keys still go to a field of «{}». Click right into the field and look whether it took the caret, or open that window another way.", app, to);
+            let f = Failure { status: Status::Failed, code: "no_effect", reason: Some("text_not_entered".into()), message: msg };
+            return self.fail_scenario(step, &text, f, Some((dec.id, Some(cur.meta.id), None)), m);
+        }
         // a click: what is under the point, and whether Accessibility can press it
         let mut press: Option<((f64, f64), String)> = None;
         let mut opens_menu = false;
@@ -1970,9 +2031,13 @@ impl Engine {
                 if press.is_none() && matches!(cmd, Command::Click { at: Some(_), .. }) {
                     self.aim_pt = Some(p);
                 }
+                self.clicked = (press.is_none() && matches!(cmd, Command::Click { button: Button::Left, .. })).then(|| (p, std::time::Instant::now(), pre_ax.as_ref().and_then(|s| s.focused_frame)));
                 self.add_own(Rect::around(p.0, p.1, own_r), t0, until, step, "click", false);
             }
             Command::Text(_) | Command::Key(_) => {
+                if types_into_field(&cmd) {
+                    self.clicked = None;
+                }
                 let r = self.ax.snapshot().ok().and_then(|s| s.focused_frame).map(|r| r.inflate(8.0));
                 let r = r.or_else(|| self.aim_pt.map(|p| Rect::around(p.0, p.1, own_r * 2.0)));
                 if let Some(r) = r {

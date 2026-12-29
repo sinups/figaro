@@ -499,10 +499,13 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> i32 {
     }
     let control = {
         let act = act.clone();
+        // there are no bubbles here: the line tells an answer and offers to go on
+        let log = Mutex::new(LogNote::default());
         move || {
             let mut a = act.lock().unwrap();
             a.tick();
             *crate::overlay::hand::WORK.lock().unwrap() = crate::overlay::work(&a);
+            crate::overlay::tells::set_note(log.lock().unwrap().note());
             crate::overlay::banner(&a) == Some(crate::overlay::Banner::Active)
         }
     };
@@ -511,29 +514,35 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> i32 {
         std::thread::spawn(move || {
             let drop_on = crate::engine::prefs::EnginePrefs::load().overlay;
             let mut was = String::new();
+            let mut told = Told::default();
             let mut look: Option<(Look, Instant)> = None;
             crate::overlay::win::run_with(false, move || {
                 let (now, message, level) = phase();
                 let after = std::mem::replace(&mut was, now.clone());
-                let next = match now.as_str() {
-                    "recording" => Some(Look::Listening),
-                    "transcribing" => Some(Look::Thinking),
-                    // just recognized: caught or not, for a moment
-                    _ if after == "transcribing" => Some(if message.is_empty() { Look::Done } else { Look::Error }),
-                    _ => look.filter(|(l, t)| matches!(l, Look::Done | Look::Error) && t.elapsed() < if inbox.praised() { crate::activity::PRAISED } else { Duration::from_millis(1500) }).map(|(l, _)| l),
-                };
+                let (listens, recognizes) = (now == "recording", now == "transcribing");
+                if listens {
+                    told = Told::default();
+                } else if after == "transcribing" && !recognizes && !message.is_empty() {
+                    told.failed(message);
+                }
+                if let Some(text) = crate::overlay::hand::understood() {
+                    told.heard(&text);
+                }
+                told.over();
+                let (next, label) = told.show(listens, recognizes, &inbox);
+                let praised = matches!(next, None | Some(Look::Done)) && inbox.praised();
+                let next = next.or(praised.then_some(Look::Done));
                 match next {
                     Some(l) if look.map(|(o, _)| o) != Some(l) => look = Some((l, Instant::now())),
                     None => look = None,
                     _ => {}
                 }
                 use crate::overlay::hand::{HERE, RECORDING, VOICE};
-                VOICE.store(look.is_some(), std::sync::atomic::Ordering::Relaxed);
-                RECORDING.store(look.is_some_and(|(l, _)| l == Look::Listening), std::sync::atomic::Ordering::Relaxed);
-                // the face at hand, when it is there, shows the voice itself
-                let shown = look.filter(|_| drop_on && !HERE.load(std::sync::atomic::Ordering::Relaxed)).map(|(l, t)| Visual { look: l, phase_t: t.elapsed().as_secs_f32(), label: None, doing: false, opacity: 1.0 });
+                VOICE.store(voice(next) || praised, std::sync::atomic::Ordering::Relaxed);
+                RECORDING.store(listens, std::sync::atomic::Ordering::Relaxed);
+                // the line on the screen, when it is there, shows it itself
+                let shown = look.filter(|_| drop_on && !HERE.load(std::sync::atomic::Ordering::Relaxed) && !crate::overlay::hand::SHUT.load(std::sync::atomic::Ordering::Relaxed)).map(|(l, t)| Visual { look: l, phase_t: t.elapsed().as_secs_f32(), label, doing: false, opacity: 1.0 });
                 shown.map(|visual| {
-                    let praised = visual.look == Look::Done && inbox.praised();
                     let step = crate::overlay::octo::Step::hears(visual.look, praised, level, crate::overlay::hand::work());
                     crate::overlay::win::Shown { visual, click_age: None, step: Some(step) }
                 })
@@ -566,7 +575,9 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> i32 {
         if !crate::pilot::is_running() {
             return st(Dots::Off, tr!("Listening, but not acting: the pilot is off"));
         }
-        match crate::pilot::last_event() {
+        let told = crate::pilot::last_event().map(short);
+        tell_going(&told);
+        match told {
             Some((kind, text)) if kind != "listening" => {
                 let look = match kind.as_str() {
                     "task" => Dots::Thinking,
@@ -596,6 +607,89 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> i32 {
     crate::overlay::tray::run(state, control, say, move |on| record(on), move || (hearing.cancel.lock().unwrap())())
 }
 
+/// What the pilot said, in plain words; a question stays as it is.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn short((kind, words): (String, String)) -> (String, String) {
+    use crate::overlay::tells::{plain, tidy};
+    let words = match kind.as_str() {
+        "confirm" | "ask" => words,
+        "done" | "task" | "task_done" => tidy(&words),
+        _ => plain(&words),
+    };
+    (kind, words)
+}
+
+/// What the last recording came to, for as long as the person is told of it.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+#[derive(Default)]
+struct Told {
+    heard: Option<(String, Instant)>,
+    failed: Option<(String, Instant)>,
+    /// Nobody took the phrase: the pilot is off.
+    nobody: Option<bool>,
+}
+
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+impl Told {
+    const HEARD: Duration = Duration::from_millis(2500);
+    /// Whoever waits for a phrase takes it at once; one still here by then has nobody.
+    const TAKEN_BY: Duration = Duration::from_millis(400);
+    const NOBODY: Duration = Duration::from_secs(6);
+
+    /// The phrase, unless it only says thanks.
+    fn heard(&mut self, text: &str) {
+        *self = Told { heard: (crate::pilot::praise(text) != Kind::Only).then(|| (text.trim().to_string(), Instant::now())), ..Told::default() };
+    }
+
+    fn failed(&mut self, why: String) {
+        self.failed = Some((why, Instant::now()));
+    }
+
+    #[cfg(target_os = "macos")]
+    fn has_failed(&self) -> bool {
+        self.failed.is_some()
+    }
+
+    /// The trouble is told to its end.
+    fn over(&mut self) {
+        self.failed.take_if(|(_, at)| at.elapsed() >= crate::overlay::ERROR_HOLD);
+    }
+
+    fn now(&mut self, off: impl Fn() -> bool) -> Option<(bool, String, Instant)> {
+        if let Some((text, at)) = &self.heard {
+            let since = at.elapsed();
+            if since > Told::TAKEN_BY && since < Told::NOBODY && *self.nobody.get_or_insert_with(off) {
+                return Some((true, tr!("Heard you, but the pilot is off: see Settings").into(), *at));
+            }
+            if since < Told::HEARD {
+                return Some((false, text.clone(), *at));
+            }
+        }
+        self.failed.as_ref().filter(|(_, at)| at.elapsed() < crate::overlay::ERROR_HOLD).map(|(why, at)| (true, why.clone(), *at))
+    }
+
+    /// Tells the line on the screen, and says what is to be shown at the pointer without it.
+    fn show(&mut self, listens: bool, recognizes: bool, inbox: &Inbox) -> (Option<crate::overlay::draw::Look>, Option<String>) {
+        use crate::overlay::tells;
+        let told = self.now(|| inbox.pending() > 0 && !crate::pilot::is_running()).filter(|_| !listens && !recognizes);
+        tells::set_ear(tells::Ear { listens, recognizes, told });
+        tells::pointer_now().map_or((None, None), |(look, words)| (Some(look), words))
+    }
+}
+
+/// The voice is what is shown at the pointer, and not the work or its end.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn voice(shown: Option<crate::overlay::draw::Look>) -> bool {
+    use crate::overlay::tells::{now, Said};
+    shown.is_some() && matches!(now(&crate::overlay::hand::work(), ""), Some(Said::Listens | Said::Recognizes | Said::Phrase(_) | Said::Missed(_)))
+}
+
+/// The plate says which task goes on and what it asks, for as long as it does.
+fn tell_going(told: &Option<(String, String)>) {
+    let goes = told.as_ref().is_some_and(|(kind, _)| !matches!(kind.as_str(), "listening" | "done" | "task_done" | "error"));
+    crate::overlay::hand::set_going(goes.then(crate::pilot::going));
+}
+
 /// What the menu bar says about the voice.
 #[cfg(target_os = "macos")]
 fn menu_state(s: &dictation::Status) -> crate::overlay::menubar::State {
@@ -614,7 +708,9 @@ fn menu_state(s: &dictation::Status) -> crate::overlay::menubar::State {
     if !crate::pilot::is_running() {
         return st(Dots::Off, tr!("Listening, but not acting: the pilot is off"));
     }
-    match crate::pilot::last_event() {
+    let told = crate::pilot::last_event().map(short);
+    tell_going(&told);
+    match told {
         Some((kind, text)) if kind != "listening" => {
             let look = match kind.as_str() {
                 "task" => Dots::Thinking,
@@ -634,14 +730,14 @@ fn menu_state(s: &dictation::Status) -> crate::overlay::menubar::State {
 /// recognized; what was heard shows for a moment. Never returns.
 /// The pilot's note, read again from its log only when the log has changed: it is
 /// asked for several times a second, and the log grows long.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 #[derive(Default)]
 struct LogNote {
     seen: Option<(u64, std::time::SystemTime, lang::Lang)>,
     note: Option<crate::overlay::Note>,
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 impl LogNote {
     fn note(&mut self) -> Option<crate::overlay::Note> {
         // the pilot's own log (`pilot.log`), where `pilot::note` reads; and the words
@@ -649,7 +745,7 @@ impl LogNote {
         let now = std::fs::metadata(support_dir().join("pilot.log")).ok().map(|m| (m.len(), m.modified().unwrap_or(std::time::UNIX_EPOCH), lang::now()));
         if now.is_none() || now != self.seen {
             self.seen = now;
-            self.note = crate::pilot::note();
+            self.note = crate::pilot::note().map(crate::overlay::tells::clear);
         }
         self.note.clone()
     }
@@ -662,19 +758,13 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> ! {
     use crate::overlay::Visual;
     use dictation::indicator::{DotScope, Stage};
     use dictation::Phase;
-    const HEARD_HOLD: Duration = Duration::from_millis(2500);
-    /// Whoever waits for a phrase takes it at once; one still here by then has nobody.
-    const TAKEN_BY: Duration = Duration::from_millis(400);
-    const NOBODY_HOLD: Duration = Duration::from_secs(6);
     crate::update::watch();
     let (watch, record) = (hearing.watch.clone(), hearing.record.clone());
-    let mut nobody: Option<bool> = None;
     let processing = load_settings().map(|s| s.processing_look).unwrap_or_default();
     let mut dots = DotScope::with_tuning(dictation::indicator::load_tuning());
     let mut last = Instant::now();
     let mut handed = watch().handed.map(|(n, _)| n).unwrap_or(0);
-    let mut heard: Option<(String, Instant)> = None;
-    let mut failed: Option<(String, Instant)> = None;
+    let mut told = Told::default();
     let mut look: Option<(Look, Instant)> = None;
     let drop_on = crate::engine::prefs::EnginePrefs::load().overlay;
     let bar = {
@@ -742,53 +832,42 @@ fn show_hearing(hearing: Arc<Hearing>, inbox: Arc<Inbox>) -> ! {
         if let Some((n, text)) = &s.handed {
             if *n > handed {
                 handed = *n;
-                heard = (crate::pilot::praise(text) != Kind::Only).then(|| (text.clone(), Instant::now()));
-                nobody = None;
+                told.heard(text);
             }
         }
-        if s.phase == Phase::Failed && failed.is_none() {
+        if s.phase == Phase::Failed && !told.has_failed() {
             let why = if s.message.trim().is_empty() { tr!("Did not catch that").to_string() } else { s.message.clone() };
-            failed = Some((why, Instant::now()));
+            told.failed(why);
         }
-        let (stage, now, label) = match s.phase {
-            Phase::Listening => {
-                heard = None;
-                failed = None;
-                (Stage::Listening, Some(Look::Listening), None)
-            }
-            Phase::Transcribing => (Stage::Processing(processing), Some(Look::Thinking), None),
-            _ => match (&heard, &failed) {
-                (Some((_, at)), _)
-                    if at.elapsed() > TAKEN_BY
-                        && at.elapsed() < NOBODY_HOLD
-                        && *nobody.get_or_insert_with(|| inbox.pending() > 0 && !crate::pilot::is_running()) =>
-                {
-                    (Stage::Failed, Some(Look::Error), Some(tr!("Heard you, but the pilot is off: see Settings").to_string()))
-                }
-                (Some((t, at)), _) if at.elapsed() < HEARD_HOLD => (Stage::Done, Some(Look::Done), Some(trf!("Heard: “{}”", t.trim()))),
-                (_, Some((why, at))) if at.elapsed() < crate::overlay::ERROR_HOLD => (Stage::Failed, Some(Look::Error), Some(why.clone())),
-                _ => {
-                    if s.phase != Phase::Failed {
-                        failed = None;
-                    }
-                    (Stage::Hidden, None, None)
-                }
-            },
+        if s.phase == Phase::Listening {
+            told = Told::default();
+        } else if s.phase != Phase::Failed {
+            told.over();
+        }
+        let (listens, recognizes) = (s.phase == Phase::Listening, s.phase == Phase::Transcribing);
+        crate::overlay::hand::hearing(if listens || recognizes { &s.so_far } else { "" });
+        let (now, label) = told.show(listens, recognizes, &inbox);
+        let stage = match now {
+            Some(Look::Listening) => Stage::Listening,
+            Some(Look::Thinking) => Stage::Processing(processing),
+            Some(Look::Done) => Stage::Done,
+            Some(Look::Error) => Stage::Failed,
+            _ => Stage::Hidden,
         };
         dots.advance(dt, s.level_db, stage);
         let praised = matches!(now, None | Some(Look::Done)) && inbox.praised();
         let now = now.or(praised.then_some(Look::Done));
         use crate::overlay::hand::{HERE, RECORDING, VOICE};
-        VOICE.store(now.is_some(), std::sync::atomic::Ordering::Relaxed);
-        RECORDING.store(now == Some(Look::Listening), std::sync::atomic::Ordering::Relaxed);
-        // the face at hand shows it instead, when it is there: then only the words are needed
-        let here = HERE.load(std::sync::atomic::Ordering::Relaxed);
-        let now = now.filter(|_| drop_on || here)?;
+        VOICE.store(voice(now), std::sync::atomic::Ordering::Relaxed);
+        RECORDING.store(listens, std::sync::atomic::Ordering::Relaxed);
+        // the line on the screen shows it instead, when it is there
+        let here = HERE.load(std::sync::atomic::Ordering::Relaxed) || crate::overlay::hand::SHUT.load(std::sync::atomic::Ordering::Relaxed);
+        let now = now.filter(|_| drop_on && !here)?;
         if look.map(|(l, _)| l) != Some(now) {
             look = Some((now, Instant::now()));
         }
         let phase_t = look.map(|(_, t)| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-        let picture = (!here && dots.visible()).then(|| dots.render(scale, true));
+        let picture = dots.visible().then(|| dots.render(scale, true));
         let step = crate::overlay::octo::Step::hears(now, praised, crate::overlay::dots::loudness(s.level_db), crate::overlay::hand::work());
         Some(Shown { visual: Visual { look: now, phase_t, label, doing: false, opacity: 1.0 }, click_age: None, dots: picture, at: None, frame: None, step: Some(step) })
     })
@@ -817,6 +896,7 @@ fn hear(inbox: Arc<Inbox>) -> Result<Hearing, String> {
     settings.hand_over = true;
     settings.copy_only = false;
     settings.type_while_speaking = false;
+    settings.show_while_speaking = true;
     let dict = dictation::Dictation::spawn(settings, Arc::new(|| {}));
     let watcher = Arc::new(dict.watcher());
     let cancel: Box<dyn Fn() + Send> = Box::new(dict.canceller());
@@ -881,9 +961,11 @@ fn hear(inbox: Arc<Inbox>) -> Result<Hearing, String> {
     let cancelled = Arc::new(AtomicBool::new(false));
     // a recording asked for with the button beside the line, until it is pressed again
     let asked = Arc::new(AtomicBool::new(false));
+    // the button ends a recording begun with the key too
+    let ended = Arc::new(AtomicBool::new(false));
     let level = Arc::new(Mutex::new(0f32));
     {
-        let (state, cancelled, held, asked, level) = (state.clone(), cancelled.clone(), held.clone(), asked.clone(), level.clone());
+        let (state, cancelled, held, asked, ended, level) = (state.clone(), cancelled.clone(), held.clone(), asked.clone(), ended.clone(), level.clone());
         std::thread::spawn(move || {
             let set = |phase: &str, msg: String| *state.lock().unwrap() = (phase.to_string(), msg);
             let mut n = 0u64;
@@ -911,13 +993,17 @@ fn hear(inbox: Arc<Inbox>) -> Result<Hearing, String> {
                     continue;
                 }
                 cancelled.store(false, Ordering::SeqCst);
+                ended.store(false, Ordering::SeqCst);
                 let pressed = Instant::now();
                 let rec = crate::voice::Recorder::start();
+                let over = Arc::new(AtomicBool::new(false));
+                crate::overlay::hand::hearing("");
+                rec.follow(over.clone(), crate::overlay::hand::hearing);
                 set("recording", String::new());
                 let mut escaped = false;
                 let mut other = false;
                 // the key ends it too, and nobody leaves the microphone on for good
-                while if by_button { asked.load(Ordering::SeqCst) && !key.down() && pressed.elapsed() < BY_BUTTON } else { key.down() && pressed.elapsed() < crate::voice::LONGEST } {
+                while if by_button { asked.load(Ordering::SeqCst) && !key.down() && pressed.elapsed() < BY_BUTTON } else { key.down() && !ended.load(Ordering::SeqCst) && pressed.elapsed() < crate::voice::LONGEST } {
                     escaped |= crate::desktop::key_down_now(crate::keys::ESCAPE) || cancelled.swap(false, Ordering::SeqCst);
                     other |= !by_button && another_key_down(key);
                     *level.lock().unwrap() = crate::overlay::dots::loudness(20.0 * (rec.level.load(Ordering::Relaxed).max(1) as f32 / 1000.0).log10());
@@ -926,25 +1012,30 @@ fn hear(inbox: Arc<Inbox>) -> Result<Hearing, String> {
                     }
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                too_long = !by_button && pressed.elapsed() >= crate::voice::LONGEST;
+                too_long = !by_button && (ended.load(Ordering::SeqCst) || pressed.elapsed() >= crate::voice::LONGEST);
                 asked.store(false, Ordering::SeqCst);
                 // the press that ended it does not begin another
                 while by_button && key.down() {
                     std::thread::sleep(Duration::from_millis(20));
                 }
+                over.store(true, Ordering::SeqCst);
                 let recorded = rec.finish();
                 // a short tap or a shortcut (Ctrl+C, AltGr letters) is the key's own use; Esc cancels
                 if escaped || other || pressed.elapsed() < Duration::from_millis(400) {
+                    crate::overlay::hand::hearing("");
                     set("idle", String::new());
                     continue;
                 }
                 set("transcribing", String::new());
                 let settings = crate::settings::Settings::load();
-                match recorded.and_then(|(samples, rate)| crate::voice::dictate(&settings, &samples, rate)) {
+                let said = recorded.and_then(|(samples, rate)| crate::voice::dictate(&settings, &samples, rate));
+                crate::overlay::hand::hearing("");
+                match said {
                     Ok(text) if !text.trim().is_empty() => {
                         n += 1;
                         eprintln!("heard #{} ({} chars)", n, text.chars().count());
                         if !crate::overlay::hand::takes(&text) {
+                            crate::overlay::hand::understand(&text);
                             inbox.push(Heard { n, text: text.trim().to_string(), at: Instant::now(), program: false });
                         }
                         set("idle", String::new());
@@ -970,7 +1061,10 @@ fn hear(inbox: Arc<Inbox>) -> Result<Hearing, String> {
         })
     };
     let cancel: Box<dyn Fn() + Send> = Box::new(move || cancelled.store(true, Ordering::SeqCst));
-    let record = Arc::new(move |on| asked.store(on, Ordering::SeqCst));
+    let record = Arc::new(move |on| {
+        asked.store(on, Ordering::SeqCst);
+        ended.store(!on, Ordering::SeqCst);
+    });
     Ok(Hearing { status: Box::new(status), cancel: Mutex::new(cancel), record })
 }
 

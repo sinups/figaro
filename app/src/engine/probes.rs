@@ -12,6 +12,8 @@ pub struct AxSnapshot {
     pub bundle: String,
     pub window_title: String,
     pub focused_role: String,
+    /// The focused field is a page's and takes several lines (Windows tells).
+    pub several_lines: bool,
     pub focused_title: String,
     pub focused_frame: Option<Rect>,
     /// `sheet`, `dialog` (AXDialog, AXSystemDialog) or the focused window's subrole.
@@ -148,6 +150,14 @@ pub fn may_fill(role: &str, old: &str, new: &str) -> Result<(), String> {
         return Err("There is text in it already, and it is not a one-line field: set would lose it. Click where the new text goes and type, or select what must go first.".into());
     }
     Ok(())
+}
+
+/// Is what was clicked a program of its own beside the one in front? Not a part of it (a
+/// helper, a site installed as a program), and not of macOS: the Dock, the menu bar and the
+/// panels for files are drawn by its own processes and take no keys from a program.
+pub fn other_program(clicked: &str, front: &str) -> bool {
+    let part = |a: &str, b: &str| a == b || a.strip_prefix(b).is_some_and(|rest| rest.starts_with('.'));
+    !clicked.is_empty() && !front.is_empty() && !clicked.starts_with("com.apple.") && !part(clicked, front) && !part(front, clicked)
 }
 
 /// The same but for spaces: a field may trim or turn them.
@@ -516,6 +526,8 @@ impl Actuator for Executor {
         self.flown = on;
     }
     fn glide(&mut self, to: (f64, f64)) -> Result<(), ExecError> {
+        // the first thing a step does: an Esc pressed before it stopped something else
+        self.arm(std::time::Instant::now());
         self.slide(to, crate::overlay::flight::time(self.cursor_now(), to).as_secs_f64())
     }
 }
@@ -760,6 +772,14 @@ mod tests {
         assert!(set_value_words(0.0, 50.0, 40.0, 0.0, 100.0).unwrap().contains("the nearest it takes to 40"));
         assert!(set_value_words(10.0, 10.0, 40.0, 0.0, 100.0).is_err());
         assert!(set_value_words(10.0, 0.0, 40.0, 0.0, 100.0).is_err(), "it went the other way");
+    }
+
+    #[test]
+    fn a_panel_of_another_program_is_told_from_a_part_of_this_one() {
+        assert!(other_program("com.example.panel", "com.example.notes") && other_program("com.example.note", "com.example.notes"));
+        assert!(!other_program("com.example.notes", "com.example.notes"));
+        assert!(!other_program("com.example.browser.helper", "com.example.browser") && !other_program("com.example.browser", "com.example.browser.app.mail"));
+        assert!(!other_program("com.apple.dock", "com.example.notes") && !other_program("", "com.example.notes") && !other_program("com.example.panel", ""));
     }
 
     #[test]

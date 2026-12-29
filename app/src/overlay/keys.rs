@@ -132,7 +132,8 @@ pub struct Keys {
     /// The offer was passed over.
     given_up: bool,
     asked: Option<Instant>,
-    /// Another key was pressed since the question: no keys until it is quiet.
+    /// Another key was pressed a moment ago, for a confirmation also before the question: no keys
+    /// until it is quiet.
     typing: bool,
     /// The last other key was a part of a shortcut.
     shortcut: bool,
@@ -181,7 +182,7 @@ impl Keys {
         let (last, flags) = unsafe { (CGEventSourceSecondsSinceLastEventType(0, 10), CGEventSourceFlagsState(0)) };
         if last <= 0.05 {
             self.shortcut = flags & SHORTCUT != 0;
-        } else if last < since.as_secs_f64() && last < QUIET && !self.shortcut {
+        } else if (asks == Asks::Confirm || last < since.as_secs_f64()) && last < QUIET && !self.shortcut {
             self.typing = true;
             self.given_up |= asks == Asks::GoOn;
             self.release();

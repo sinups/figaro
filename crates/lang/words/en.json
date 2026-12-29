@@ -94,7 +94,7 @@
  ],
  "instant.keys": {
   "alt": "alt",
-  "backspace": "delete",
+  "backspace": "backspace",
   "cmd": "cmd",
   "command": "cmd",
   "control": "ctrl",
@@ -334,6 +334,10 @@
   "it",
   "that"
  ],
+ "pilot.calls_off_kindly": [
+  "please",
+  "thanks"
+ ],
  "pilot.calls_off_not_alone": [
   "it",
   "that"
@@ -554,17 +558,6 @@
   "please",
   "now",
   "just"
- ],
- "pilot.glad": [
-  "awesome",
-  "amazing",
-  "excellent",
-  "perfect",
-  "super",
-  "brilliant",
-  "wonderful",
-  "very useful",
-  "so useful"
  ],
  "pilot.not_glad": [
   "not",

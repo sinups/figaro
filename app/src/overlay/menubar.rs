@@ -13,16 +13,17 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly, Message};
 use super::dots::{self, Dots};
-use super::face;
-use super::figure::{self, Figure, Flow};
+use super::octo::Small;
 use super::hand;
+use super::tells::{self, reading_time, Ear};
 use super::keys::Asks;
 use super::panel::{self, Content};
 use super::{Banner, Note};
 use crate::engine::Rect;
 use crate::brain::{Brain, ClaudeModel, Thinker};
-use objc2_app_kit::{NSAccessibility, NSAppearanceCustomization, NSAutoresizingMaskOptions, NSWindowOrderingMode, NSBezierPath, NSFocusRingType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSEvent, NSEventModifierFlags, NSWindow, NSImage, NSImageScaling, NSImageView, NSFont, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSRunningApplication, NSApplication, NSApplicationActivationOptions, NSStatusBar, NSStatusItem, NSTextField, NSView, NSViewController, NSWorkspace};
+use objc2_app_kit::{NSAccessibility, NSAppearanceCustomization, NSAutoresizingMaskOptions, NSWindowOrderingMode, NSBezierPath, NSFocusRingType, NSBezelStyle, NSButton, NSColor, NSControlSize, NSEvent, NSEventModifierFlags, NSWindow, NSImage, NSImageView, NSFont, NSMenu, NSMenuItem, NSPopover, NSPopoverBehavior, NSRunningApplication, NSApplication, NSApplicationActivationOptions, NSStatusBar, NSStatusItem, NSScrollView, NSScrollerStyle, NSTextField, NSView, NSViewController, NSWorkspace};
 use objc2_foundation::{NSPoint, NSRect, NSRectEdge, NSSize, NSString};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 /// The choices in the menu, in the order of their items' tags: each Claude, then the rest.
@@ -99,7 +100,8 @@ pub struct MenuBar {
     over: bool,
     opened: Instant,
     faced: Option<Instant>,
-    had: Vec<face::Dot>,
+    /// The octopus on the panel, once it was opened.
+    small: Option<Option<Small>>,
     /// The choice of who thinks, opened from the panel.
     menu: Retained<NSMenu>,
     brains: Vec<Retained<NSMenuItem>>,
@@ -125,8 +127,8 @@ pub struct MenuBar {
     words: Option<super::mac::Words>,
     note: Option<(Note, Instant)>,
     popover: Option<Retained<NSPopover>>,
-    /// The face in the bubble, and the picture it has now.
-    portrait: Option<(Retained<NSImageView>, Option<Figure>)>,
+    /// The button of the line in the bubble.
+    end: Option<panel::End>,
     /// "Go on" in the bubble.
     go: Option<Retained<AnswerButton>>,
     /// The unseen window over the control the popover points at.
@@ -158,11 +160,6 @@ fn backed(mtm: MainThreadMarker, view: &NSView) {
         l.setBackgroundColor(Some(&NSColor::colorWithWhite_alpha(if dark { 0.16 } else { 1.0 }, 0.82).CGColor()));
     }
     frame.addSubview_positioned_relativeTo(&back, NSWindowOrderingMode::Below, Some(view));
-}
-
-/// How long a note stays: time to notice it and to read it, and to reach its button.
-fn reading_time(n: &Note) -> Duration {
-    Duration::from_millis((3000 + 70 * n.text.chars().count() as u64).min(20_000)) + Duration::from_secs(if n.go_on || n.put_back { 5 } else { 0 })
 }
 
 define_class!(
@@ -223,33 +220,39 @@ define_class!(
     }
 );
 
-/// Figaro's face in a bubble: amber with a question.
-fn portrait(question: bool, since: f32, level: f32, pose: face::Pose) -> Figure {
-    let look = if question { Dots::Question } else { Dots::Ready };
-    Figure { look, since, t: since, flow: Flow::of(look, since, level, 0.0), pose, room: 0.2 }.rounded()
-}
-
 /// The views of a note that are changed while it is open.
 pub struct NoteView {
     pub view: Retained<NSView>,
-    /// The place of the face; None: the octopus beside it speaks.
-    face: Option<Retained<NSImageView>>,
+    end: panel::End,
     /// "Go on", as long as Return presses it too.
     go: Option<Retained<AnswerButton>>,
 }
 
-/// The face and the words beside it, and under them the buttons: two for a confirmation, one to
-/// go on. Under a question to be answered in words, the line to type in. With no `face` there are
-/// the words alone: the octopus says them.
-pub fn note_view(mtm: MainThreadMarker, n: &Note, reply: Option<&NSTextField>, face: bool, target: &AnyObject) -> NoteView {
-    const WIDTH: f64 = 320.0;
+/// What the line under a note is for.
+fn line_hint(n: &Note) -> &'static str {
+    match (n.confirm, n.question) {
+        (true, _) => tr!("Or write what to change"),
+        (_, true) => tr!("Write or say the answer"),
+        _ => tr!("Talk or type"),
+    }
+}
+
+/// The words, under them the buttons: two for a confirmation, one to go on; and the line to type
+/// in, `reply`. The same card is on Windows (`pet_view`). The octopus is not in it: it would only
+/// take room from the words.
+pub fn note_view(mtm: MainThreadMarker, n: &Note, reply: &NSTextField, target: &AnyObject) -> NoteView {
     const PAD: f64 = 14.0;
+    /// From the edge to the line.
+    const EDGE: f64 = 8.0;
+    /// Words taller than this are scrolled. Half a row more: it is seen that they go on.
+    const TALL_WORDS: f64 = 10.5 * 16.0;
     // where the words begin
-    let left = if face { PAD + hand::SMALL + 12.0 } else { PAD + 2.0 };
+    let left = PAD + 2.0;
+    let width = hand::CARD - left - PAD;
     const GAP: f64 = 8.0;
     let label = NSTextField::wrappingLabelWithString(&NSString::from_str(&n.text), mtm);
     label.setFont(Some(&NSFont::systemFontOfSize(13.0)));
-    let size = label.sizeThatFits(NSSize::new(WIDTH, 2000.0));
+    let size = label.sizeThatFits(NSSize::new(width, 2000.0));
     let button = |title: &str, action| {
         // SAFETY: plain `init` of a view, and the selectors are the delegate's own methods.
         let b: Retained<AnswerButton> = unsafe { msg_send![AnswerButton::alloc(mtm), init] };
@@ -264,59 +267,63 @@ pub fn note_view(mtm: MainThreadMarker, n: &Note, reply: Option<&NSTextField>, f
         b
     };
     let buttons = if n.confirm {
-        Some((Some(button(tr!("Decline  Esc"), sel!(confirmNo:))), button(tr!("Confirm  ↩"), sel!(confirmYes:))))
+        Some((Some(button(tr!("No"), sel!(confirmNo:))), button(tr!("Yes  ↩"), sel!(confirmYes:))))
     } else {
         n.go_on.then(|| (None, button(tr!("Go on  ↩"), sel!(goOn:)))).or_else(|| n.put_back.then(|| (None, button(tr!("Put back as it was"), sel!(putBack:)))))
     };
-    let (mut width, mut foot) = (size.width, 0.0);
+    let line = EDGE + panel::ENTRY + 12.0;
+    let mut foot = line;
     if let Some((no, yes)) = &buttons {
-        // a bezel turns grey in a window that is not active, and ours never is
-        yes.setBordered(false);
-        yes.setWantsLayer(true);
-        yes.setContentTintColor(Some(&NSColor::whiteColor()));
-        let full = yes.frame().size;
-        yes.setFrameSize(NSSize::new(full.width + 12.0, full.height.max(no.as_ref().map_or(30.0, |no| no.frame().size.height))));
-        if let Some(l) = yes.layer() {
-            l.setBackgroundColor(Some(&NSColor::controlAccentColor().CGColor()));
-            l.setCornerRadius(7.0);
+        // the same as on the line at hand: "yes" first, both round; a layer's colour does not
+        // follow the look, so the grey is one that is seen on light and on dark
+        const TALL: f64 = 28.0;
+        for (b, behind, front) in [(Some(yes), panel::orange(), NSColor::whiteColor()), (no.as_ref(), NSColor::colorWithSRGBRed_green_blue_alpha(0.5, 0.5, 0.5, 0.25), NSColor::labelColor())] {
+            let Some(b) = b else { continue };
+            // a bezel turns grey in a window that is not active, and ours never is
+            b.setBordered(false);
+            b.setWantsLayer(true);
+            b.setContentTintColor(Some(&front));
+            b.setFrameSize(NSSize::new(b.frame().size.width + 16.0, TALL));
+            if let Some(l) = b.layer() {
+                l.setBackgroundColor(Some(&behind.CGColor()));
+                l.setCornerRadius(TALL / 2.0);
+            }
         }
-        let a = no.as_ref().map_or(NSSize::new(-GAP, 0.0), |no| no.frame().size);
-        let b = yes.frame().size;
-        width = width.max(a.width + GAP + b.width);
-        foot = a.height.max(b.height) + 10.0;
+        let (a, b) = (yes.frame().size.width, no.as_ref().map_or(-GAP, |no| no.frame().size.width));
+        debug_assert!(a + GAP + b <= width);
+        foot += TALL + 10.0;
+        yes.setFrameOrigin(NSPoint::new(left, line));
         if let Some(no) = no {
-            no.setFrameOrigin(NSPoint::new(left + width - b.width - GAP - a.width, PAD));
+            no.setFrameOrigin(NSPoint::new(left + a + GAP, line));
         }
-        yes.setFrameOrigin(NSPoint::new(left + width - b.width, PAD));
     }
-    if reply.is_some() {
-        (width, foot) = (WIDTH, panel::ENTRY + 10.0);
-    }
-    let tall = if face { size.height.max(hand::SMALL) } else { size.height };
-    // a line or two stand in the middle of the face
-    label.setFrame(NSRect::new(NSPoint::new(left, PAD + foot + (tall - size.height) / 2.0), size));
-    let full = NSSize::new(left + width + PAD, tall + foot + 2.0 * PAD);
+    let seen = size.height.min(TALL_WORDS);
+    let place = NSRect::new(NSPoint::new(left, foot), NSSize::new(if seen < size.height { width } else { size.width }, seen));
+    let full = NSSize::new(left + width + PAD, seen + foot + PAD);
     let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), full));
-    view.addSubview(&label);
-    let face = face.then(|| {
-        // the picture has room for the waves round the face
-        let (side, out) = (hand::SMALL * figure::SIDE / hand::SIZE, figure::PAD * hand::SMALL / hand::SIZE);
-        let place = NSImageView::initWithFrame(NSImageView::alloc(mtm), NSRect::new(NSPoint::new(PAD - out, full.height - PAD - hand::SMALL - out), NSSize::new(side, side)));
-        place.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-        place.setImage(super::mac::square(figure::render(&portrait(n.question, 0.4, 0.0, face::STILL), 2.0), figure::SIDE).as_deref());
-        view.addSubview(&place);
-        place
-    });
-    if let Some(f) = reply {
-        panel::entry(mtm, &view, NSRect::new(NSPoint::new(left, PAD), NSSize::new(width, panel::ENTRY)), f, target);
+    if seen < size.height {
+        label.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), size));
+        let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), place);
+        scroll.setDrawsBackground(false);
+        scroll.setHasVerticalScroller(true);
+        // the thin one whatever the system's setting: it lies over the words
+        scroll.setScrollerStyle(NSScrollerStyle::Overlay);
+        scroll.setDocumentView(Some(&label));
+        view.addSubview(&scroll);
+        label.scrollPoint(NSPoint::new(0.0, if label.isFlipped() { 0.0 } else { size.height }));
+        scroll.flashScrollers();
+    } else {
+        label.setFrame(place);
+        view.addSubview(&label);
     }
+    let end = panel::entry(mtm, &view, NSRect::new(NSPoint::new(EDGE, EDGE), NSSize::new(full.width - 2.0 * EDGE, panel::ENTRY)), reply, target);
     if let Some((no, yes)) = &buttons {
         if let Some(no) = no {
             view.addSubview(no);
         }
         view.addSubview(yes);
     }
-    NoteView { view, face, go: buttons.filter(|_| n.go_on && !n.confirm).map(|(_, yes)| yes) }
+    NoteView { view, end, go: buttons.filter(|_| n.go_on && !n.confirm).map(|(_, yes)| yes) }
 }
 
 /// What the panel shows of the plan: the week, and a shorter limit if that runs out first.
@@ -362,7 +369,7 @@ impl MenuBar {
             }
         }
         let (menu, brains) = brain_menu(mtm, target);
-        MenuBar { item, target: target.retain(), panel: None, says: None, reply: None, go: None, from: None, face: None, quiet: false, over: false, opened: Instant::now(), faced: None, had: Vec::new(), menu, brains, limits: (None, Vec::new()), told: None, control: None, shown: None, since: Instant::now(), drawn: None, lit: dots::still(Dots::Ready), pic: None, rests: false, done: (0, None), level: 0.0, words: None, note: None, popover: None, portrait: None, spot: None }
+        MenuBar { item, target: target.retain(), panel: None, says: None, reply: None, go: None, from: None, face: None, quiet: false, over: false, opened: Instant::now(), faced: None, small: None, menu, brains, limits: (None, Vec::new()), told: None, control: None, shown: None, since: Instant::now(), drawn: None, lit: dots::still(Dots::Ready), pic: None, rests: false, done: (0, None), level: 0.0, words: None, note: None, popover: None, end: None, spot: None }
     }
 
     pub fn remove(self) {
@@ -388,7 +395,7 @@ impl MenuBar {
             self.close_panel(mtm, false);
         }
         self.home(mtm);
-        if self.portrait.is_some() && self.faced.is_none_or(|t| t.elapsed() >= STEP) {
+        if self.end.is_some() && self.faced.is_none_or(|t| t.elapsed() >= STEP) {
             self.enliven_note();
         }
         if self.panel.is_none() {
@@ -411,7 +418,7 @@ impl MenuBar {
         let Some(button) = self.item.button(mtm) else { return };
         let r = button.window().map(|w| w.frame()).unwrap_or_default();
         let panel = self.face.as_ref().and_then(|v| {
-            let middle = NSPoint::new(face::MIDDLE.0 as f64, (face::SIZE.1 - face::MIDDLE.1) as f64);
+            let middle = NSPoint::new(Small::SIDE / 2.0, Small::SIDE / 2.0);
             Some(v.window()?.convertPointToScreen(v.convertPoint_toView(middle, None)))
         });
         let mut over = false;
@@ -434,43 +441,32 @@ impl MenuBar {
         self.from.take()
     }
 
-    /// The next picture of the face on the panel.
+    /// The next picture of the octopus on the panel.
     fn enliven(&mut self) {
         self.faced = Some(Instant::now());
         let Some(v) = &self.face else { return };
         let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let dots = if calm {
-            face::face(f32::MAX, &face::STILL, None)
-        } else {
-            let pointer = v.window().map(|w| {
-                let p = v.convertPoint_fromView(w.convertPointFromScreen(NSEvent::mouseLocation()), None);
-                (p.x as f32, face::SIZE.1 - p.y as f32)
-            });
-            let t = self.opened.elapsed().as_secs_f32();
-            let mood = self.shown.as_ref().map_or(Dots::Ready, |s| s.look);
-            face::face(t, &face::pose(t, mood, self.level, pointer), pointer)
-        };
-        if dots != self.had {
-            v.setImage(super::mac::face_picture(&dots).as_deref());
-            self.had = dots;
+        let mood = self.shown.as_ref().map_or(Dots::Ready, |s| s.look);
+        let small = self.small.get_or_insert_with(|| Small::new(crate::engine::prefs::EnginePrefs::load().color()));
+        if let Some(s) = small {
+            let scale = v.window().map_or(2.0, |w| w.backingScaleFactor().max(1.0));
+            v.setImage(s.next(mood, self.level, calm, scale).and_then(|p| super::mac::square(p, Small::SIDE)).as_deref());
         }
     }
 
-    /// The next picture of the face in the bubble: it blinks, looks at the pointer and hears.
+    /// The line under the words: what is heard is written there.
     fn enliven_note(&mut self) {
         self.faced = Some(Instant::now());
-        let (Some((v, had)), Some((n, at))) = (&mut self.portrait, &self.note) else { return };
-        let Some(w) = v.window().filter(|_| !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()) else { return };
-        let t = at.elapsed().as_secs_f32();
-        let p = v.convertPoint_fromView(w.convertPointFromScreen(NSEvent::mouseLocation()), None);
-        let half = v.frame().size.width / 2.0;
-        let gaze = (face::MIDDLE.0 + 2.0 * (p.x - half) as f32, face::MIDDLE.1 - 2.0 * (p.y - half) as f32);
-        let hears = self.shown.as_ref().is_some_and(|s| s.look == Dots::Listening);
-        let mood = if hears { Dots::Listening } else if n.question { Dots::Question } else { Dots::Ready };
-        let f = portrait(n.question, t, 0.0, face::pose(t, mood, self.level, Some(gaze)));
-        if *had != Some(f) {
-            v.setImage(super::mac::square(figure::render(&f, w.backingScaleFactor().max(1.0) as f32), figure::SIDE).as_deref());
-            *had = Some(f);
+        let hears = self.hears();
+        if let (Some(end), Some(f)) = (&self.end, &self.reply) {
+            end.show(!f.stringValue().to_string().trim().is_empty(), hears);
+            // what is being said is seen where the answer is written
+            let said = hand::heard("").filter(|_| hears);
+            let own = self.note.as_ref().map_or("", |(n, _)| line_hint(n));
+            let hint = NSString::from_str(said.as_deref().unwrap_or(if hears { tr!("Listening") } else { own }));
+            if !f.placeholderString().is_some_and(|p| p.isEqualToString(&hint)) {
+                f.setPlaceholderString(Some(&hint));
+            }
         }
     }
 
@@ -580,7 +576,6 @@ impl MenuBar {
                 w.makeFirstResponder(Some(view));
             }
             self.face = Some(face);
-            self.had.clear();
             self.enliven();
         }
         self.says = Some(says);
@@ -623,6 +618,12 @@ impl MenuBar {
     pub fn note(&mut self, mtm: MainThreadMarker, n: Option<Note>, at: Option<Rect>, by: Option<(Rect, bool)>) {
         let same = self.note.as_ref().map(|(x, _)| x) == n.as_ref();
         if same {
+            // it does not go while the person reads it or answers
+            if self.held() {
+                if let Some((_, at)) = &mut self.note {
+                    *at = Instant::now();
+                }
+            }
             if self.note.as_ref().is_some_and(|(x, at)| !x.question && at.elapsed() > reading_time(x)) {
                 self.close_note();
             }
@@ -634,8 +635,9 @@ impl MenuBar {
         }
         self.note = n.map(|n| (n, Instant::now()));
         let (Some((n, _)), Some(button)) = (&self.note, self.item.button(mtm)) else { return };
-        self.reply = (n.question && !n.confirm).then(|| panel::field(mtm, tr!("Your answer"), &self.target));
-        let NoteView { view, face, go } = note_view(mtm, n, self.reply.as_deref(), by.is_none(), &self.target);
+        let reply = panel::field(mtm, line_hint(n), &self.target);
+        let NoteView { view, end, go } = note_view(mtm, n, &reply, &self.target);
+        self.reply = Some(reply);
         let full = view.frame().size;
         let holder = NSViewController::new(mtm);
         holder.setView(&view);
@@ -655,7 +657,8 @@ impl MenuBar {
         backed(mtm, &view);
         self.spot = spot;
         self.popover = Some(p);
-        (self.portrait, self.go) = (face.map(|f| (f, None)), go);
+        self.end = Some(end);
+        self.go = go;
     }
 
     /// The setting about recordings has changed: for what is open now.
@@ -671,10 +674,26 @@ impl MenuBar {
         self.popover.is_some() && self.note.as_ref().is_some_and(|(n, _)| n.question)
     }
 
+    /// Something is written in the line of the note.
+    fn writes(&self) -> bool {
+        self.reply.as_ref().is_some_and(|f| !f.stringValue().to_string().trim().is_empty())
+    }
+
+    /// The person is on the note: the pointer is there, or an answer is said or written.
+    fn held(&self) -> bool {
+        let at = NSEvent::mouseLocation();
+        let on = self.popover.as_ref().and_then(|p| p.contentViewController()).and_then(|c| c.view().window()).is_some_and(|w| {
+            let f = w.frame();
+            (f.origin.x..f.origin.x + f.size.width).contains(&at.x) && (f.origin.y..f.origin.y + f.size.height).contains(&at.y)
+        });
+        self.speaks() && (on || self.writes() || self.hears())
+    }
+
     /// The keys that answer what is on the screen: Return for "Confirm" and for "Go on", Esc
-    /// against both.
+    /// against both. With an answer in the line, or the other line open to type in, Return is for
+    /// that, and is no "yes".
     pub fn asks(&self) -> Asks {
-        match self.told() {
+        match self.told().filter(|_| !self.writes() && !hand::OPEN.load(Ordering::Relaxed)) {
             Some(n) if n.confirm => Asks::Confirm,
             Some(n) if n.go_on => Asks::GoOn,
             _ => Asks::Nothing,
@@ -698,14 +717,14 @@ impl MenuBar {
         self.note.as_ref().is_some_and(|(x, _)| x == n)
     }
 
-    /// A note with a button of any kind, or a line to type in, is on the screen: a click on it must not take
-    /// the focus from the program in front.
+    /// A note with its line and buttons is on the screen: a click on it must not take the focus
+    /// from the program in front.
     pub fn has_buttons(&self) -> bool {
-        self.popover.is_some() && self.note.as_ref().is_some_and(|(n, _)| n.question || n.go_on || n.put_back)
+        self.popover.is_some()
     }
 
     pub fn close_note(&mut self) {
-        (self.reply, self.portrait, self.go) = (None, None, None);
+        (self.reply, self.end, self.go) = (None, None, None);
         if let Some(p) = self.popover.take() {
             p.close();
         }
@@ -744,9 +763,9 @@ impl MenuBar {
         self.shown.as_ref()
     }
 
-    /// It follows the voice now.
+    /// It follows the voice now. During a task the icon itself is told nothing about the voice.
     pub fn hears(&self) -> bool {
-        self.shown.as_ref().is_some_and(|s| s.look == Dots::Listening)
+        hand::RECORDING.load(Ordering::Relaxed) || self.shown.as_ref().is_some_and(|s| s.look == Dots::Listening)
     }
 
     /// Draws the next picture when it is time and the dots have changed.
@@ -793,7 +812,6 @@ pub fn snapshot(args: &[String]) -> i32 {
     /// How many pictures of a look, a tenth of a second apart, from the waiting cursor on.
     const SHOTS: usize = 18;
     /// And of the face on the panel, fifteen a second.
-    const FACES: usize = 165;
     use objc2::AnyThread;
     use objc2_app_kit::{NSAppearance, NSApplication, NSBackingStoreType, NSBitmapImageFileType, NSWindowStyleMask};
     use objc2_foundation::{NSDictionary, NSObject};
@@ -849,17 +867,23 @@ pub fn snapshot(args: &[String]) -> i32 {
     }
     // nobody clicks a picture: anything may be the target
     let target: Retained<NSObject> = unsafe { msg_send![NSObject::alloc(), init] };
-    let note = |text: &str, confirm: bool, go_on: bool| note_view(mtm, &Note { n: 1, text: text.into(), question: confirm, confirm, go_on, put_back: false, trouble: false, about: None }, None, true, &target).view;
-    views.push(("question".into(), Some(note(tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything."), true, false))));
-    views.push(("answer".into(), Some(note(tr!("Done: Calculator shows 1000."), false, false))));
-    views.push(("stopped".into(), Some(note(tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”."), false, true))));
-    views.push(("files".into(), Some(note(tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from ~/Downloads: “Zoom.dmg”, “Figma.dmg”\n• 12 from ~/Downloads to ~/Downloads/Documents (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from ~/Downloads to ~/Downloads/Pictures (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything."), true, false))));
-    let back = Note { n: 1, text: tr!("Downloads are sorted: documents and pictures are in their folders.\nTo undo it, click below or say “put the files back”.").into(), question: false, confirm: false, go_on: false, put_back: true, trouble: false, about: None };
-    views.push(("put-back".into(), Some(note_view(mtm, &back, None, true, &target).view)));
-    let ask = Note { n: 1, text: tr!("What should the letter to Anna be about?\nType the answer, or hold the key and say it. Esc cancels.").into(), question: true, confirm: false, go_on: false, put_back: false, trouble: false, about: None };
-    views.push(("ask".into(), Some(note_view(mtm, &ask, Some(&panel::field(mtm, tr!("Your answer"), &target)), true, &target).view)));
-    let halt = Note { n: 1, text: tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”.").into(), question: false, confirm: false, go_on: true, put_back: false, trouble: false, about: None };
-    views.push(("stopped-octopus".into(), Some(note_view(mtm, &halt, None, false, &target).view)));
+    let plain = Note { n: 1, text: String::new(), question: false, confirm: false, go_on: false, put_back: false, trouble: false, about: None };
+    let (asks, confirm) = (Note { question: true, ..plain.clone() }, Note { question: true, confirm: true, ..plain.clone() });
+    let (halt, back) = (Note { go_on: true, ..plain.clone() }, Note { put_back: true, ..plain.clone() });
+    let stopped = tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”.");
+    let done = tr!("Presentation made: 6 slides with pictures and a common style. The file is in Documents.");
+    for (name, n, text) in [
+        ("question", &confirm, tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
+        ("answer", &plain, tr!("Done: Calculator shows 1000.").to_string()),
+        ("answer-long", &plain, [done; 6].join("\n")),
+        ("stopped", &halt, stopped.to_string()),
+        ("files", &confirm, tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from “Downloads”: “Player.dmg”, “Fonts.dmg”\n• 12 from “Downloads” to “Downloads › Documents” (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from “Downloads” to “Downloads › Pictures” (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
+        ("put-back", &back, tr!("Downloads are sorted: documents and pictures are in their folders.\nTo undo it, click below or say “put the files back”.").to_string()),
+        ("ask", &asks, tr!("What should the letter to Anna be about?\nType the answer, or hold the key and say it. Esc cancels.").to_string()),
+    ] {
+        let n = Note { text, ..n.clone() };
+        views.push((name.into(), Some(note_view(mtm, &n, &panel::field(mtm, line_hint(&n), &target), &target).view)));
+    }
     // made-up numbers: a picture must not tell whose plan it is
     let used = |used, ours, at_most| crate::usage::Usage { limit: crate::usage::Limit { kind: "seven_day".into(), used, resets_at: crate::usage::in_days(1.2) }, per_weight: None, ours, at_most, from: Some(crate::usage::in_days(if at_most { -0.5 } else { -5.8 })) };
     let (choices, _) = brain_menu(mtm, &target);
@@ -867,36 +891,70 @@ pub fn snapshot(args: &[String]) -> i32 {
         let c = Content { status: if name == "panel-early" { tr!("Presentation made: 6 slides with pictures and a common style. The file is in Documents.").into() } else { trf!("Hold {} and speak", tr!("left\u{a0}⌥")) }, hint: (name != "panel-early").then(|| tr!("or click to type")), speak, brain: ("Claude Code".into(), "Sonnet".into()), limits, account: None, update: update.map(str::to_string) };
         let view = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(0.0, 0.0)));
         let (_, place) = panel::fill(mtm, &view, &c, &choices, &target);
-        place.setImage(super::mac::face_picture(&face::face(9.0, &face::STILL, None)).as_deref());
+        place.setImage(Small::still(Dots::Ready, 2.0).and_then(|p| super::mac::square(p, Small::SIDE)).as_deref());
         views.push((name.into(), Some(view)));
     }
     // the face at hand over every program
     let long = tr!("Open the presentation in Downloads, add a slide with the three questions we were asked most often this month, and tell me when it is ready");
-    let heard = trf!("Heard: “{}”", long);
-    for (name, look, says, text, button) in [
+    let tall = [long; 5].join(" ");
+    for (name, look, says, text, near) in [
         ("pet", Dots::Ready, "", None, false),
         ("pet-key", Dots::Listening, "", None, false),
+        ("pet-near", Dots::Ready, "", None, true),
         ("pet-listens", Dots::Listening, "", None, true),
-        ("pet-thinks", Dots::Thinking, tr!("Recognizing…"), None, false),
-        ("pet-heard", Dots::Thinking, heard.as_str(), None, false),
-        ("pet-heard-whole", Dots::Thinking, heard.as_str(), None, false),
+        ("pet-problem", Dots::Problem, long, None, false),
+        ("pet-problem-whole", Dots::Problem, long, None, false),
         ("pet-line", Dots::Ready, "", Some(""), false),
         ("pet-typed", Dots::Ready, "", Some(tr!("Open Notes")), false),
         ("pet-long", Dots::Ready, "", Some(long), false),
+        ("pet-tall", Dots::Ready, "", Some(tall.as_str()), false),
         ("pet-speaks", Dots::Listening, "", Some(long), true),
     ] {
-        views.push((name.into(), Some(super::pet::Pet::sample(mtm, look, says, text, button, name == "pet-heard-whole"))));
+        tells::set_ear(Ear { listens: look == Dots::Listening, ..Ear::default() });
+        views.push((name.into(), Some(super::pet::Pet::sample(mtm, look, says, text, (near, name == "pet-problem-whole", dark), &hand::Work::default()))));
     }
-    // the face on the panel: first it waits, then it hears, then it thinks
-    for k in 0..FACES {
-        let t = k as f32 / 15.0;
-        let (mood, level) = match t {
-            t if t < 7.0 => (Dots::Ready, 0.0),
-            t if t < 9.0 => (Dots::Listening, (t * 5.0).sin().abs()),
-            _ => (Dots::Thinking, 0.0),
+    // every moment of a command twice: on the line on the screen, and at the pointer
+    let task = tr!("Open Notes");
+    hand::set_going(Some(crate::pilot::Going { task: task.into(), asks: None }));
+    let (free, now) = (hand::Work::default(), Instant::now());
+    let (listens, recognizes) = (Ear { listens: true, ..Ear::default() }, Ear { recognizes: true, ..Ear::default() });
+    let told = |bad, t: &str| Ear { told: Some((bad, t.into(), now)), ..Ear::default() };
+    let ends = |bad, done, t: &str| hand::Work { end: Some((bad, t.into())), since: Some(now), done, ..Default::default() };
+    let thinks = hand::Work { busy: true, ..Default::default() };
+    let works = hand::Work { out: true, ..thinks.clone() };
+    for (name, look, ear, so_far, work) in [
+        ("listens", Dots::Listening, listens.clone(), "", &free),
+        ("says", Dots::Listening, listens.clone(), task, &free),
+        ("dictates", Dots::Listening, listens.clone(), long, &free),
+        ("recognizes", Dots::Thinking, recognizes.clone(), "", &free),
+        ("recognizes-says", Dots::Thinking, recognizes, task, &free),
+        ("heard", Dots::Thinking, told(false, task), "", &free),
+        ("missed", Dots::Problem, told(true, tr!("Did not catch that")), "", &free),
+        ("thinks", Dots::Thinking, told(false, task), "", &thinks),
+        ("works", Dots::Thinking, Ear::default(), "", &works),
+        ("works-hears", Dots::Listening, listens, task, &works),
+        ("stopped", Dots::Ready, Ear::default(), "", &ends(false, false, tr!("Stopped"))),
+        ("failed", Dots::Problem, Ear::default(), "", &ends(true, false, tr!("Nothing changed on the screen"))),
+        ("done", Dots::Done, Ear::default(), "", &ends(false, true, tr!("Done"))),
+    ] {
+        tells::set_ear(ear.clone());
+        hand::hearing(so_far);
+        views.push((format!("line-{name}"), Some(super::pet::Pet::sample(mtm, look, "", None, (false, false, dark), work))));
+        // the agent's own cursor tells the deed and the end
+        let own = match name {
+            "works" => Some((super::draw::Look::Working, Some(tr!("Opening Calculator").to_string()))),
+            "done" => Some((super::draw::Look::Done, Some(tr!("Done").to_string()))),
+            _ => None,
         };
-        views.push((format!("face-{k:03}"), icon(super::mac::face_picture(&face::face(t, &face::pose(t, mood, level, None), None)))));
+        let said = own.or(tells::at_pointer(tells::now(work, "").as_ref(), &ear, work, false));
+        for octopus in [false, true] {
+            views.push((format!("{}-{name}", if octopus { "octopus" } else { "pointer" }), said.clone().map(|(look, words)| super::mac::pointer_sample(mtm, look, words, octopus))));
+        }
     }
+    // nothing there is an answer too: the agent's own cursor speaks then
+    views.retain(|(name, v)| v.is_some() || !(name.starts_with("pointer-") || name.starts_with("octopus-")));
+    tells::set_ear(Ear::default());
+    hand::hearing("");
     for (name, view) in views {
         let done = view.ok_or("no such picture".to_string()).and_then(|v| picture(&name, &v));
         if let Err(e) = done {

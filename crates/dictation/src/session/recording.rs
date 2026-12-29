@@ -57,6 +57,7 @@ impl Controller {
         self.sessions += 1;
         self.partial_at = Instant::now();
         self.by_button = false;
+        self.status.so_far.clear();
         self.capture = Some(Capture { session: self.sessions, ticket: self.tickets.issue(), target, revealed: false, test, released: Instant::now() });
         self.start_listening();
         self.sync_rules();
@@ -84,6 +85,10 @@ impl Controller {
     pub fn finish(&mut self) {
         let Some(mut capture) = self.capture.take() else { return };
         capture.released = Instant::now();
+        // nothing to be shown stands in the way of the final text
+        if let Some(shown) = self.shown.take() {
+            shown.cancel();
+        }
         self.silence_at = None;
         self.play(Tone::Stop);
         self.tail = Some((Instant::now() + Duration::from_millis(TAIL_MS), capture));
@@ -172,9 +177,56 @@ impl Controller {
         }
     }
 
+    /// Whether it is time to recognize what has been said and show it. A long recording is not recognized over and
+    /// over again; a pause is the business of [`Controller::listen_for_pauses`].
+    pub fn send_shown(&mut self) {
+        if !self.settings.show_while_speaking || self.partial_busy.load(Ordering::SeqCst) || self.early_busy.load(Ordering::SeqCst) {
+            return;
+        }
+        if self.partial_at.elapsed() < Duration::from_millis(crate::quick::shown_interval_ms(self.shown_took.load(Ordering::SeqCst))) {
+            return;
+        }
+        let (Some(capture), Some(mic)) = (self.capture.as_ref().filter(|c| c.revealed && !c.test), &self.mic) else { return };
+        if !crate::quick::SHOWN_S.contains(&mic.recorded_s()) || self.listening.as_ref().is_none_or(|l| !l.speaks(mic.rate)) {
+            return;
+        }
+        let ticket = self.tickets.issue();
+        let job = Job {
+            session: capture.session,
+            ticket: ticket.clone(),
+            samples: mic.peek(),
+            rate: mic.rate,
+            settings: self.settings.clone(),
+            target: None,
+            test: false,
+            stopped: Instant::now(),
+            released: Instant::now(),
+            early: Verdict::None,
+        };
+        self.partial_at = Instant::now();
+        self.partial_busy.store(true, Ordering::SeqCst);
+        if self.jobs.send(Work::Show(Box::new(job))).is_ok() {
+            self.shown = Some(ticket);
+        } else {
+            self.partial_busy.store(false, Ordering::SeqCst);
+        }
+    }
+
+    /// Something was recognized of the recording with this number while it went on.
+    pub fn so_far(&mut self, session: u64, text: String) {
+        let running = self.capture.as_ref().or(self.tail.as_ref().map(|(_, c)| c));
+        if running.is_some_and(|c| c.session == session) {
+            self.status.so_far = text;
+        }
+    }
+
     /// Drops a recording: it will not be recognized, and what was typed while speaking will be removed.
     pub fn drop_recording(&mut self, capture: Capture) {
         capture.ticket.cancel();
+        if let Some(shown) = self.shown.take() {
+            shown.cancel();
+        }
+        self.status.so_far.clear();
         self.stop_listening();
         // The recognition thread does not answer only when the dictation is ending.
         let _ = self.jobs.send(Work::Abort(capture.session));

@@ -213,21 +213,27 @@ impl Page {
         if !octopus {
             return;
         }
+        self.body(ui, rows);
+        if rows.row(ui, Row::new(Lead::Icon(Icon::Chats), tr!("Says what it does"), tr!("A small bubble beside it, in a few words"), Tail::Switch(self.prefs.cursor_words)), (false, false)).row {
+            self.prefs(|p| p.cursor_words = !p.cursor_words);
+        }
+        if rows.row(ui, Row::new(Lead::Icon(Icon::Volume), tr!("Sounds of the octopus"), tr!("A click, a tap of the keys, a bell when it is done"), Tail::Switch(self.prefs.cursor_sounds)), (false, false)).row {
+            self.prefs(|p| p.cursor_sounds = !p.cursor_sounds);
+        }
+    }
+
+    /// The colour and the size of the octopus.
+    fn body(&mut self, ui: &Ui, rows: &mut Rows) {
+        let color = self.prefs.color();
         if let Some(c) = colors(ui, rows, color) {
             self.prefs(|p| p.cursor_color = Some(format!("#{:06x}", c)));
         }
         use crate::engine::prefs::CursorSize;
         let names = [tr!("Small"), tr!("Medium"), tr!("Large")].map(String::from);
         let at = CursorSize::ALL.iter().position(|s| *s == self.prefs.cursor_size).unwrap_or(1);
-        let pressed = rows.row(ui, Row::new(Lead::Icon(Icon::Screen), tr!("Its size"), tr!("How much room it takes on the screen"), Tail::Pick(&names[at])), (false, false));
+        let pressed = rows.row(ui, Row::new(Lead::Icon(Icon::Screen), tr!("Size of the octopus"), tr!("How much room it takes on the screen"), Tail::Pick(&names[at])), (false, false));
         if let Some(k) = choices(&pressed, &rows.look, &names, Some(at)) {
             self.prefs(|p| p.cursor_size = CursorSize::ALL[k]);
-        }
-        if cfg!(target_os = "macos") && rows.row(ui, Row::new(Lead::Icon(Icon::Chats), tr!("Says what it does"), tr!("A small bubble beside it, in a few words"), Tail::Switch(self.prefs.cursor_words)), (false, false)).row {
-            self.prefs(|p| p.cursor_words = !p.cursor_words);
-        }
-        if rows.row(ui, Row::new(Lead::Icon(Icon::Volume), tr!("Sounds of the octopus"), tr!("A click, a tap of the keys, a bell when it is done"), Tail::Switch(self.prefs.cursor_sounds)), (false, false)).row {
-            self.prefs(|p| p.cursor_sounds = !p.cursor_sounds);
         }
     }
 
@@ -239,7 +245,7 @@ impl Page {
             Home::At(..) => None,
         };
         let now = at.map_or(tr!("Where you put it"), |k| &names[k]);
-        let pressed = rows.row(ui, Row::new(Lead::Icon(Icon::Screen), tr!("Where the plate stands"), tr!("Or drag it with the mouse"), Tail::Pick(now)), (false, last));
+        let pressed = rows.row(ui, Row::new(Lead::Icon(Icon::Screen), tr!("Where the line stands"), tr!("Or drag it with the mouse"), Tail::Pick(now)), (false, last));
         if let Some(k) = choices(&pressed, &rows.look, &names, at) {
             self.home = Home::Spot(Spot::ALL[k]);
             if !self.sample {
@@ -369,10 +375,13 @@ fn ways(ui: &Ui, rows: &mut Rows, chosen: usize, last: bool) -> Option<usize> {
     use eframe::egui::{pos2, vec2};
     let all = [
         (tr!("Key and cursor"), tr!("Nothing extra on the screen")),
-        (tr!("Plate on the screen"), tr!("Always at hand, to type to")),
+        (tr!("Line on the screen"), tr!("Always at hand, to type to")),
     ];
     cards(ui, rows, "way", all, chosen, last, |p, k, r| {
-        if k == 0 { cursor(p, r.center() + vec2(-18.0, 16.0)) } else { plate(p, pos2(r.right() - 16.0, r.bottom() - 14.0)) }
+        if k == 0 { cursor(p, r.center() + vec2(-18.0, 16.0)) } else {
+            let top = r.top() + 46.0;
+            plate(p, pos2(r.center().x, top));
+        }
     })
 }
 
@@ -434,7 +443,7 @@ fn colors(ui: &Ui, rows: &mut Rows, now: u32) -> Option<u32> {
     const STEP: f32 = 32.0;
     let look = rows.look;
     let top = rows.y;
-    rows.row(ui, Row::new(Lead::Icon(Icon::Pencil), tr!("Its colour"), "", Tail::None), (false, false));
+    rows.row(ui, Row::new(Lead::Icon(Icon::Pencil), tr!("Colour of the octopus"), "", Tail::None), (false, false));
     let y = (top + rows.y) / 2.0;
     let right = rows.x + rows.w - super::look::PAD - 12.0;
     let p = ui.painter();
@@ -515,23 +524,17 @@ fn cursor(p: &eframe::egui::Painter, at: eframe::egui::Pos2) {
     super::kit::line(p, pill.center(), Align2::CENTER_CENTER, words, font, Color32::WHITE, w);
 }
 
-/// The plate with Figaro's face and its microphone; `corner`: its bottom right.
-fn plate(p: &eframe::egui::Painter, corner: eframe::egui::Pos2) {
-    use crate::overlay::{dots::Dots, face, figure};
-    use eframe::egui::{pos2, vec2, Color32, Rect, Stroke};
-    let r = Rect::from_min_max(corner - vec2(92.0, 40.0), corner);
-    p.rect_filled(r, 20.0, Color32::from_rgb(32, 32, 34));
-    p.rect_stroke(r, 20.0, Stroke::new(1.0, Color32::from_gray(70)), eframe::egui::StrokeKind::Inside);
-    let t = kept(p, "plate-face", || {
-        let f = figure::Figure { look: Dots::Ready, since: 0.4, t: 0.4, flow: figure::Flow::of(Dots::Ready, 0.4, 0.0, 0.0), pose: face::STILL, room: 0.2 };
-        let (w, h, mut px) = figure::render(&f, 3.0);
-        crate::overlay::draw::unpremultiply(&mut px);
-        (w, h, px)
-    });
-    p.image(t.id(), Rect::from_center_size(pos2(r.left() + 21.0, r.center().y), vec2(44.0, 44.0)), WHOLE, Color32::WHITE);
-    let knob = pos2(r.right() - 22.0, r.center().y);
-    p.circle_filled(knob, 14.0, Color32::from_gray(58));
-    super::art::icon(p, Icon::Mic, knob, 16.0, Color32::WHITE);
+/// The line to type or speak in, above in the middle, where it comes out; `top`: the middle of its upper edge.
+fn plate(p: &eframe::egui::Painter, top: eframe::egui::Pos2) {
+    use eframe::egui::{pos2, vec2, Align2, Color32, Rect, Stroke};
+    // as wide as its words, whatever the language
+    let (words, font) = (crate::overlay::hand::at_rest(), super::look::med(11.5));
+    let w = super::kit::width(p, words, font.clone()) + 56.0;
+    let r = Rect::from_min_size(top - vec2(w / 2.0, 0.0), vec2(w, 30.0));
+    p.rect_filled(r, 15.0, Color32::from_rgb(32, 32, 34));
+    p.rect_stroke(r, 15.0, Stroke::new(1.0, Color32::from_gray(70)), eframe::egui::StrokeKind::Inside);
+    super::kit::line(p, pos2(r.left() + 13.0, r.center().y), Align2::LEFT_CENTER, words, font, Color32::from_gray(170), w);
+    super::art::icon(p, Icon::Mic, pos2(r.right() - 17.0, r.center().y), 14.0, Color32::WHITE);
 }
 
 #[cfg(test)]

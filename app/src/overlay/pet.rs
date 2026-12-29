@@ -1,7 +1,8 @@
-//! Figaro at hand over every program: a small plate with its face and a microphone by the edge
-//! of the screen. A click on it, or ⌥⇧Space at the pointer, unfolds a line to type or paste a
-//! command in; while it hears, it shows the loudness and a stop button.
-//! It moves to the screen the pointer is on, and can be dragged anywhere; near the corners,
+//! Figaro at hand over every program: a small field with a microphone by the edge of the screen:
+//! above, in the middle, unless it is put elsewhere. A click on it,
+//! or ⌥⇧Space, opens the line, which has the keyboard and grows with what is typed. While it
+//! hears or works, a word or two and a stop button are in the small field. It listens only when
+//! it is asked to. It moves to the screen the pointer is on, and can be dragged anywhere; near the corners,
 //! the sides and the middle above it sticks to its place.
 //! The window never makes our process the active one, so the program in front stays in front.
 //! The key and the cursor do without it, so unless the person keeps it on the screen it is a
@@ -9,23 +10,23 @@
 //! panel under it, and goes back when the command is sent. Dropped on the icon it moves in,
 //! pulled out of the panel it stays on the screen.
 //! While it lives on the screen all talk goes through it: it listens, thinks and tells the
-//! end. It is out of sight while the agent's cursor works and while a bubble with a question or
-//! an answer (`menubar::note_view`, with the same face in it) is open.
+//! end. While the agent works it says what the task is and has a button to stop it; the agent's
+//! own clicks go through it. It is out of sight while the octopus is that cursor, and while a bubble
+//! with a question or an answer (`menubar::note_view`) is open.
 
 use super::dots::Dots;
-use super::figure::{self, Figure, Flow};
-use super::hand::{self, go, plate_at, Area, Call, Form, Home, Wish, AWAY, BARS, CROSS, DRAFT, GUEST, HERE, INSET, KNOB, MARGIN, OPEN, READ_TALL, READ_WIDE, REST, ROUND, SIZE, SMALL, TALL, TOLD, Reading, Turn, VOICE, WIDE, WORDS, Work};
+use super::hand::{self, go, plate_at, Area, Call, Far, Form, Home, Rests, Wish, AWAY, BARS, CROSS, DOT, DRAFT, GUEST, HERE, HIGH, KNOB, MARGIN, OPEN, PAD as SIDE, READ_TALL, READ_WIDE, REAR, SHORT, TALL, TOLD, Reading, Turn, VOICE, WIDE, WORDS, Work};
 use super::menubar::{AnswerButton, STEP};
-use super::{face, keys, mac};
+use super::tells::{self, Said};
+use super::{keys, mac};
 use crate::engine::Rect;
-use crate::logo;
 use crate::tr;
 use core_graphics::geometry::{CGPoint, CGRect, CGSize};
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObjectProtocol, Sel};
 use objc2::{define_class, msg_send, sel, ClassType, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::{
-    NSAccessibility, NSApplication, NSApplicationActivationOptions, NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSButton, NSCellImagePosition, NSColor, NSEvent, NSEventModifierFlags, NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage, NSImageScaling,
+    NSAccessibility, NSApplication, NSApplicationActivationOptions, NSAppearance, NSAppearanceCustomization, NSBackingStoreType, NSButton, NSCellImagePosition, NSColor, NSEvent, NSEventModifierFlags, NSFocusRingType, NSFont, NSFontWeightMedium, NSFontWeightSemibold, NSImage,
     NSImageSymbolConfiguration, NSImageView, NSLineBreakMode, NSPanel, NSRunningApplication, NSScreen, NSScrollView, NSTextField, NSTextInputClient, NSTextView, NSView, NSVisualEffectBlendingMode, NSVisualEffectMaterial, NSVisualEffectState, NSVisualEffectView, NSWindowCollectionBehavior, NSWindowStyleMask,
     NSWorkspace,
 };
@@ -39,7 +40,10 @@ const SEND: u8 = 1;
 const FOLD: u8 = 2;
 const TALK: u8 = 3;
 const HUSH: u8 = 4;
-/// The mouse went down on the face or the plate.
+const STOP: u8 = 5;
+/// How wide the bar beside a long text is.
+const SLIDE: f64 = 4.0;
+/// The mouse went down on the plate.
 static GRABBED: AtomicBool = AtomicBool::new(false);
 
 /// What goes on, as the icon in the menu bar knows it.
@@ -108,6 +112,11 @@ define_class!(
             PRESSED.store(TALK, Ordering::Relaxed);
         }
 
+        #[unsafe(method(halt:))]
+        fn halt(&self, _sender: Option<&AnyObject>) {
+            PRESSED.store(STOP, Ordering::Relaxed);
+        }
+
         #[unsafe(method(hush:))]
         fn hush(&self, _sender: Option<&AnyObject>) {
             PRESSED.store(HUSH, Ordering::Relaxed);
@@ -160,13 +169,23 @@ fn within(r: NSRect, p: NSPoint) -> bool {
     (r.origin.x..r.origin.x + r.size.width).contains(&p.x) && (r.origin.y..r.origin.y + r.size.height).contains(&p.y)
 }
 
-/// How loud it is, in four bars at the moment `t`.
-fn bars(level: f64, t: f64) -> Option<Retained<NSImage>> {
+fn parts(c: u32) -> [f64; 3] {
+    [16, 8, 0].map(|by| (c >> by & 0xff) as f64 / 255.0)
+}
+
+fn color(c: u32, alpha: f64) -> Retained<NSColor> {
+    let [r, g, b] = parts(c);
+    NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, alpha)
+}
+
+/// How loud it is, in four bars at the moment `t`; None: the words are being recognized.
+fn bars(level: Option<f64>, t: f64, ink: u32) -> Option<Retained<NSImage>> {
     mac::picture(NSSize::new(BARS.0, BARS.1), |ctx| {
-        ctx.set_rgb_fill_color(1.0, 1.0, 1.0, 1.0);
+        let [r, g, b] = parts(ink);
+        ctx.set_rgb_fill_color(r, g, b, 1.0);
         for k in 0..4 {
-            let (w, h) = (4.0, hand::bar(k, level, t));
-            let at = CGRect::new(&CGPoint::new(k as f64 * 7.0, (BARS.1 - h) / 2.0), &CGSize::new(w, h));
+            let (w, h) = (2.6, level.map_or_else(|| hand::wave(k, t), |l| hand::bar(k, l, t)));
+            let at = CGRect::new(&CGPoint::new(k as f64 * 4.7, (BARS.1 - h) / 2.0), &CGSize::new(w, h));
             // two circles and what is between them
             let dot = |y: f64| CGRect::new(&CGPoint::new(at.origin.x, y), &CGSize::new(w, w));
             ctx.fill_ellipse_in_rect(dot(at.origin.y));
@@ -177,7 +196,7 @@ fn bars(level: f64, t: f64) -> Option<Retained<NSImage>> {
 }
 
 /// A round button with a symbol.
-fn knob(mtm: MainThreadMarker, root: &PetView, (symbol, size): (&str, f64), side: f64, (behind, front): (&NSColor, &NSColor), says: &str, action: Sel) -> Retained<AnswerButton> {
+fn knob(mtm: MainThreadMarker, root: &PetView, (symbol, size): (&str, f64), side: f64, says: &str, action: Sel) -> Retained<AnswerButton> {
     // SAFETY: plain `init` of a view, and the selectors are the view's own methods.
     let b: Retained<AnswerButton> = unsafe { msg_send![AnswerButton::alloc(mtm), init] };
     b.setBordered(false);
@@ -186,13 +205,8 @@ fn knob(mtm: MainThreadMarker, root: &PetView, (symbol, size): (&str, f64), side
     let how = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, unsafe { NSFontWeightSemibold });
     let image = NSImage::imageWithSystemSymbolName_accessibilityDescription(&NSString::from_str(symbol), None);
     b.setImage(image.and_then(|i| i.imageWithSymbolConfiguration(&how)).as_deref());
-    b.setContentTintColor(Some(front));
     b.setWantsLayer(true);
-    if let Some(l) = b.layer() {
-        l.setBackgroundColor(Some(&behind.CGColor()));
-        l.setCornerRadius(side / 2.0);
-    }
-    b.setFrameSize(NSSize::new(side, side));
+    resize(&b, side);
     b.setAccessibilityLabel(Some(&NSString::from_str(says)));
     b.setToolTip(Some(&NSString::from_str(says)));
     unsafe {
@@ -203,21 +217,52 @@ fn knob(mtm: MainThreadMarker, root: &PetView, (symbol, size): (&str, f64), side
     b
 }
 
+fn resize(b: &AnswerButton, side: f64) {
+    b.setFrameSize(NSSize::new(side, side));
+    if let Some(l) = b.layer() {
+        l.setCornerRadius(side / 2.0);
+    }
+}
+
+/// The system is dark now.
+fn dark(mtm: MainThreadMarker) -> bool {
+    NSApplication::sharedApplication(mtm).effectiveAppearance().name().to_string().contains("Dark")
+}
+
+/// How far the shadow of the plate goes.
+const SOFT: usize = 11;
+
 pub struct Pet {
     window: Retained<PetPanel>,
     root: Retained<PetView>,
+    /// Round the line that has the keyboard.
+    ring: Retained<NSView>,
+    /// The shadow of the plate, ring after ring. The system's own would keep the outline of the
+    /// octopus as it was when the window last changed.
+    soft: Vec<Retained<NSView>>,
     glass: Retained<NSVisualEffectView>,
     shade: Retained<NSView>,
-    face: Retained<NSImageView>,
     scroll: Retained<NSScrollView>,
     line: Retained<Line>,
     hint: Retained<NSTextField>,
     words: Retained<NSTextField>,
+    /// The words of the running phrase, as they are recognized, and the frame they do not leave.
+    live: Retained<NSTextField>,
+    clip: Retained<NSView>,
+    /// Never seen: how wide the text is on one row.
+    ruler: Retained<NSTextField>,
     bars: Retained<NSImageView>,
+    /// Beside a text longer than its place.
+    slide: Retained<NSView>,
     mic: Retained<AnswerButton>,
     send: Retained<AnswerButton>,
     stop: Retained<AnswerButton>,
+    /// Stops the agent.
+    halt: Retained<AnswerButton>,
     cross: Retained<AnswerButton>,
+    dark: bool,
+    /// The text of the line: how wide on one row, and whether it takes many.
+    row: (f64, bool),
     /// It lives on the screen, by the settings, and when they were read.
     stays: bool,
     read: Option<Instant>,
@@ -226,30 +271,26 @@ pub struct Pet {
     home: Home,
     /// It was called and is not folded up yet.
     guest: bool,
-    /// The face is in a bubble now.
+    /// A bubble with words is open.
     covered: bool,
     /// Who had the keyboard before our panel took it.
     from: Option<Retained<NSRunningApplication>>,
     /// How far it is on its way into the icon or the panel, 0..1, and the door there.
     tucked: f64,
     door: (f64, f64),
-    /// Called: it stays here until it is folded up.
-    called: Option<(f64, f64)>,
     /// The part of the screen it may be on, and since when the pointer is on another one.
     area: Area,
     looked: Option<Instant>,
     other: Option<Instant>,
-    /// The middle of the face: where it is, and its place at home.
+    /// The middle of its nearer end: where it is, and its place at home.
     at: (f64, f64),
     base: (f64, f64),
     /// How far out of sight it is, 0..1.
     gone: f64,
-    /// The cursor is shown at all: else there is nothing to make way for.
-    shows: bool,
     /// The pointer is on it, 0..1.
     warm: f64,
     /// Which edges are near: the plate unfolds away from them.
-    side: (bool, bool),
+    side: Far,
     /// Held by the mouse: from its middle to the pointer, where the pointer was, and whether it
     /// has moved.
     held: Option<((f64, f64), NSPoint, bool)>,
@@ -257,21 +298,32 @@ pub struct Pet {
     speed: (f64, f64),
     /// Since when the pointer is on it.
     touched: Option<Instant>,
+    rests: Rests,
+    /// Nothing goes on: the small field says what it is for.
+    idle: bool,
+    /// It is on the screen by the settings and was not closed.
+    lives: bool,
+    /// A command has just been sent: the plate waits for the work to begin.
+    sent: Option<Instant>,
     form: Form,
     /// How the last look and the last words began.
     look: (Dots, Instant),
     text: (String, Instant),
     /// What the ear has to say, and whether that is trouble.
-    told: Option<(bool, String)>,
     reading: Reading,
     turn: Turn,
     level: f64,
-    /// The colour and the waves, on the way to the look's.
-    flow: Flow,
     born: Instant,
     ticked: Instant,
     faced: Option<Instant>,
-    drawn: Option<Figure>,
+    /// The agent's cursor is shown.
+    cursor: bool,
+    /// It is an octopus.
+    twin: bool,
+    /// Since when that octopus is no longer at work; the plate is out of sight until it has left.
+    aside: Option<Instant>,
+    /// The line has the keyboard, 0..1.
+    focus: f64,
     /// Where the pointer was seen last, and when it moved.
     pointer: (NSPoint, Instant),
     opened: Instant,
@@ -279,7 +331,7 @@ pub struct Pet {
 
 impl Pet {
     pub fn new(mtm: MainThreadMarker) -> Pet {
-        let size = NSSize::new(SIZE + 2.0 * MARGIN, SIZE + 2.0 * MARGIN);
+        let size = NSSize::new(HIGH + 2.0 * MARGIN, HIGH + 2.0 * MARGIN);
         // SAFETY: plain creation of a window that Rust owns (not released when closed).
         let window: Retained<PetPanel> = unsafe {
             let w: Retained<PetPanel> = msg_send![PetPanel::alloc(mtm), initWithContentRect: NSRect::new(NSPoint::new(0.0, 0.0), size), styleMask: NSWindowStyleMask::Borderless | NSWindowStyleMask::NonactivatingPanel, backing: NSBackingStoreType::Buffered, defer: false];
@@ -292,8 +344,6 @@ impl Pet {
         window.setHasShadow(false);
         window.setLevel(mac::LEVEL);
         window.setCollectionBehavior(NSWindowCollectionBehavior::CanJoinAllSpaces | NSWindowCollectionBehavior::Stationary | NSWindowCollectionBehavior::FullScreenAuxiliary | NSWindowCollectionBehavior::IgnoresCycle);
-        // dark on any wallpaper, as the face is always the same
-        window.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str("NSAppearanceNameDarkAqua")).as_deref());
         mac::share(&window);
 
         // SAFETY: plain `init` of a view.
@@ -301,7 +351,7 @@ impl Pet {
         root.setWantsLayer(true);
         window.setContentView(Some(&root));
 
-        let nothing = rect(0.0, 0.0, SIZE, SIZE);
+        let nothing = rect(0.0, 0.0, HIGH, HIGH);
         let glass = NSVisualEffectView::initWithFrame(NSVisualEffectView::alloc(mtm), nothing);
         glass.setMaterial(NSVisualEffectMaterial::HUDWindow);
         glass.setBlendingMode(NSVisualEffectBlendingMode::BehindWindow);
@@ -310,34 +360,51 @@ impl Pet {
         let shade = NSView::initWithFrame(NSView::alloc(mtm), nothing);
         shade.setWantsLayer(true);
         if let Some(l) = shade.layer() {
-            l.setBackgroundColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(0.09, 0.09, 0.10, 0.72).CGColor()));
-            l.setBorderColor(Some(&NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.14).CGColor()));
-            l.setBorderWidth(1.0);
+            l.setMasksToBounds(true);
         }
-        for v in [&**glass, &shade] {
+        let soft = (0..SOFT).map(|k| {
+            let v = NSView::initWithFrame(NSView::alloc(mtm), nothing);
+            v.setWantsLayer(true);
+            if let Some(l) = v.layer() {
+                l.setBorderWidth(1.0);
+                let far = 1.0 - k as f64 / SOFT as f64;
+                l.setBorderColor(Some(&color(0, 0.16 * far * far).CGColor()));
+            }
+            root.addSubview(&v);
+            v
+        }).collect();
+        let ring = NSView::initWithFrame(NSView::alloc(mtm), nothing);
+        ring.setWantsLayer(true);
+        for v in [&*ring, &**glass, &shade] {
             if let Some(l) = v.layer() {
                 l.setMasksToBounds(true);
             }
             root.addSubview(v);
         }
 
-        let face = NSImageView::initWithFrame(NSImageView::alloc(mtm), nothing);
-        face.setImageScaling(NSImageScaling::ScaleProportionallyUpOrDown);
-        face.setAccessibilityLabel(Some(&NSString::from_str("Figaro")));
-        root.addSubview(&face);
-
-        let font = NSFont::systemFontOfSize(15.0);
-        let label = |says: &str, color: &NSColor| {
+        let font = NSFont::systemFontOfSize(14.0);
+        let label = |says: &str| {
             let l = NSTextField::labelWithString(&NSString::from_str(says), mtm);
             l.setFont(Some(&font));
-            l.setTextColor(Some(color));
             l.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
             root.addSubview(&l);
             l
         };
-        let white = NSColor::whiteColor();
-        let hint = label(tr!("Talk or type"), &NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.5));
-        let words = label("", &white);
+        let hint = label(tr!("Talk or type"));
+        let words = label("");
+        let ruler = label("");
+        let live = NSTextField::wrappingLabelWithString(&NSString::from_str(""), mtm);
+        live.setSelectable(false);
+        live.setFont(Some(&font));
+        let clip = NSView::initWithFrame(NSView::alloc(mtm), nothing);
+        clip.setWantsLayer(true);
+        if let Some(l) = clip.layer() {
+            l.setMasksToBounds(true);
+        }
+        clip.addSubview(&live);
+        clip.setHidden(true);
+        root.addSubview(&clip);
+        ruler.setHidden(true);
         words.setFont(Some(&NSFont::systemFontOfSize_weight(14.0, unsafe { NSFontWeightMedium })));
         if let Some(c) = words.cell() {
             c.setTruncatesLastVisibleLine(true);
@@ -348,8 +415,6 @@ impl Pet {
         line.setRichText(false);
         line.setDrawsBackground(false);
         line.setFont(Some(&font));
-        line.setTextColor(Some(&white));
-        line.setInsertionPointColor(Some(&white));
         line.setAllowsUndo(true);
         line.setTextContainerInset(NSSize::new(0.0, 0.0));
         line.setVerticallyResizable(true);
@@ -365,29 +430,35 @@ impl Pet {
         }
         let scroll = NSScrollView::initWithFrame(NSScrollView::alloc(mtm), nothing);
         scroll.setDrawsBackground(false);
-        scroll.setHasVerticalScroller(true);
-        scroll.setAutohidesScrollers(true);
+        // the system's bar is as wide as a finger with a mouse at hand: ours is `slide`
+        scroll.setHasVerticalScroller(false);
         scroll.setDocumentView(Some(&line));
         root.addSubview(&scroll);
 
         let bars = NSImageView::initWithFrame(NSImageView::alloc(mtm), rect(0.0, 0.0, BARS.0, BARS.1));
         bars.setAccessibilityElement(false);
         root.addSubview(&bars);
+        let slide = NSView::initWithFrame(NSView::alloc(mtm), nothing);
+        slide.setWantsLayer(true);
+        if let Some(l) = slide.layer() {
+            l.setCornerRadius(SLIDE / 2.0);
+        }
+        slide.setHidden(true);
+        root.addSubview(&slide);
 
-        let clear = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.12);
-        let [r, g, b] = logo::ORANGE.map(|v| v as f64 / 255.0);
-        let orange = NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0);
-        let grey = NSColor::colorWithSRGBRed_green_blue_alpha(0.22, 0.22, 0.24, 1.0);
-        let mic = knob(mtm, &root, ("mic.fill", 14.0), KNOB, (&clear, &white), tr!("Speak"), sel!(talk:));
-        let send = knob(mtm, &root, ("arrow.up", 14.0), KNOB, (&orange, &white), tr!("Send  ↩"), sel!(send:));
-        let stop = knob(mtm, &root, ("stop.fill", 13.0), KNOB, (&white, &NSColor::blackColor()), tr!("That is all, carry it out"), sel!(hush:));
-        let cross = knob(mtm, &root, ("xmark", 9.0), CROSS, (&grey, &white), tr!("Fold up  Esc"), sel!(fold:));
+        let mic = knob(mtm, &root, ("mic", 13.0), KNOB, tr!("Speak"), sel!(talk:));
+        let send = knob(mtm, &root, ("arrow.up", 12.0), KNOB, tr!("Send  ↩"), sel!(send:));
+        let stop = knob(mtm, &root, ("stop.fill", 9.0), KNOB, tr!("That is all, carry it out"), sel!(hush:));
+        let halt = knob(mtm, &root, ("stop.fill", 9.0), KNOB, tr!("Stop (Esc)"), sel!(halt:));
+        let cross = knob(mtm, &root, ("xmark", 9.0), CROSS, tr!("Close"), sel!(fold:));
 
         let now = Instant::now();
         let area = screen_of(mtm, NSEvent::mouseLocation()).unwrap_or(Area { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 });
         let home = Home::load();
         let mut pet = Pet {
-            window, root, glass, shade, face, scroll, line, hint, words, bars, mic, send, stop, cross,
+            window, root, ring, soft, glass, shade, scroll, line, hint, words, live, clip, ruler, bars, slide, mic, send, stop, halt, cross,
+            dark: dark(mtm),
+            row: (0.0, false),
             stays: false,
             read: None,
             on: false,
@@ -397,41 +468,67 @@ impl Pet {
             from: None,
             tucked: 1.0,
             door: home.middle(area),
-            called: None,
             area,
             looked: None,
             other: None,
             at: home.middle(area),
             base: home.middle(area),
             gone: 0.0,
-            shows: true,
             warm: 0.0,
-            side: (true, true),
+            side: hand::sides(home.middle(area), area),
             held: None,
             speed: (0.0, 0.0),
             touched: None,
-            form: REST,
+            rests: Rests::default(),
+            idle: false,
+            lives: false,
+            sent: None,
+            form: Form::rest(0.0),
             look: (Dots::Ready, now),
             text: (String::new(), now),
-            told: None,
             reading: Reading::default(),
             turn: Turn::default(),
             level: 0.0,
-            flow: Flow::of(Dots::Ready, 0.0, 0.0, 0.0),
             born: now,
             ticked: now,
             faced: None,
-            drawn: None,
+            cursor: false,
+            twin: false,
+            aside: None,
+            focus: 0.0,
             pointer: (NSEvent::mouseLocation(), now),
             opened: now,
         };
+        pet.paint();
         pet.lay_out();
         pet
     }
 
-    /// What the ear says now: the words it heard, or (true) why there are none.
-    pub fn told(&mut self, says: Option<(bool, String)>) {
-        self.told = says;
+    /// Gives everything its colours, as the system has them now.
+    fn paint(&self) {
+        let t = hand::tint(self.dark);
+        let name = if self.dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" };
+        self.window.setAppearance(NSAppearance::appearanceNamed(&NSString::from_str(name)).as_deref());
+        if let Some(l) = self.shade.layer() {
+            l.setBackgroundColor(Some(&color(t.paper, t.glass).CGColor()));
+        }
+        let ink = color(t.ink, 1.0);
+        let faint = color(t.ink, 0.6);
+        self.hint.setTextColor(Some(&faint));
+        self.words.setTextColor(Some(if self.idle { &faint } else { &ink }));
+        self.live.setTextColor(Some(&ink));
+        self.line.setTextColor(Some(&ink));
+        self.line.setInsertionPointColor(Some(&super::panel::orange()));
+        if let Some(l) = self.slide.layer() {
+            l.setBackgroundColor(Some(&color(t.ink, 0.35).CGColor()));
+        }
+        let (none, white, paper) = (color(t.paper, 0.0), color(0xffffff, 1.0), color(t.paper, 1.0));
+        for (b, behind, front) in [(&self.mic, &none, &ink), (&self.send, &super::panel::orange(), &white), (&self.stop, &ink, &paper), (&self.halt, &ink, &paper), (&self.cross, &color(t.quiet, 1.0), &ink)] {
+            b.setContentTintColor(Some(front));
+            if let Some(l) = b.layer() {
+                l.setBackgroundColor(Some(&behind.CGColor()));
+            }
+        }
     }
 
     fn text(&self) -> String {
@@ -468,7 +565,6 @@ impl Pet {
 
     /// The keyboard goes back to the program in front: it was never made inactive.
     fn fold(&mut self) {
-        self.called = None;
         if OPEN.swap(false, Ordering::Relaxed) {
             self.window.orderOut(None);
             self.window.orderFrontRegardless();
@@ -488,7 +584,7 @@ impl Pet {
         }
     }
 
-    /// A bubble with its face in it is open: it is there, and not here as well.
+    /// A bubble with words is open: they are told there, and not here as well.
     pub fn covered(&mut self, covered: bool) {
         self.covered = covered;
     }
@@ -498,7 +594,7 @@ impl Pet {
     pub fn place(&self, mtm: MainThreadMarker) -> Rect {
         let top = NSScreen::screens(mtm).iter().next().map_or(0.0, |s| s.frame().size.height);
         if self.stays {
-            let Form { w, h, .. } = REST;
+            let (w, h) = Form::pill(SHORT, true).size();
             let (x, y) = plate_at(self.base, (w, h), self.side, self.area);
             return Rect::new(x, top - y - h, x + w, top - y);
         }
@@ -517,9 +613,15 @@ impl Pet {
         if self.read.replace(Instant::now()).is_none() {
             keys::summon_by_keys(true);
         }
+        let dark = dark(self.window.mtm());
+        if self.dark != dark {
+            self.dark = dark;
+            self.paint();
+        }
         let prefs = crate::engine::prefs::EnginePrefs::load();
         self.stays = prefs.face_stays();
-        self.shows = prefs.overlay;
+        self.cursor = prefs.overlay;
+        self.twin = prefs.overlay && prefs.cursor == crate::engine::prefs::CursorLook::Octopus && super::octo::drawable();
         if self.held.is_none() {
             // it may have been sent elsewhere from the settings
             self.home = Home::load();
@@ -538,12 +640,10 @@ impl Pet {
         }
     }
 
-    /// Where it is between its place and its den, what part of its size it has and how solid it is.
-    fn way(&self) -> ((f64, f64), f64, f64) {
-        let (p, a, s) = hand::on_the_way(self.base, self.door, self.tucked);
-        // on the panel it is as large as on the screen
-        let a = if hand::den().panel.is_some() { 1.0 } else { a };
-        (p, a, s * (1.0 - self.gone))
+    /// Where it is between its place and its den, and how solid it is.
+    fn way(&self) -> ((f64, f64), f64) {
+        let (p, s) = hand::on_the_way(self.base, self.door, self.tucked);
+        (p, s * (1.0 - self.gone))
     }
 
     /// The part of the screen it may be on: on its way into the menu bar that too.
@@ -560,9 +660,10 @@ impl Pet {
             self.guest = true;
         }
         let covered = self.covered && !OPEN.load(Ordering::Relaxed);
-        HERE.store((self.stays || self.guest) && !covered, Ordering::Relaxed);
         GUEST.store(self.guest, Ordering::Relaxed);
-        let on = self.stays || self.guest || self.tucked < 1.0;
+        self.lives = hand::lives(self.stays);
+        HERE.store((self.lives || self.guest) && !covered, Ordering::Relaxed);
+        let on = self.lives || self.guest || self.tucked < 1.0;
         if on != self.on {
             self.on = on;
             self.ticked = Instant::now();
@@ -579,12 +680,11 @@ impl Pet {
         }
         let dt = self.ticked.elapsed().as_secs_f64().min(0.1);
         self.ticked = Instant::now();
-        let mut work = hand::work();
+        let work = hand::work();
         let voice = VOICE.load(Ordering::Relaxed) || now.look == Dots::Listening;
-        work.out &= self.shows;
         // a question is for the person to answer, here as well: the agent touches nothing then
         let works = work.busy && !work.asks;
-        let look = hand::look(now.look, voice, self.told.as_ref().is_some_and(|(bad, _)| *bad), &work);
+        let look = hand::look(now.look, voice, matches!(tells::now(&work, ""), Some(Said::Missed(_))), &work);
         if self.look.0 != look {
             self.look = (look, Instant::now());
         }
@@ -593,8 +693,9 @@ impl Pet {
         }
         let by_button = self.turn.by_button(voice);
         let hears = now.look == Dots::Listening;
-        // a word to it brings it back from the work for that long
-        let out = covered || (work.out && !voice);
+        let wanted = hears || voice || work.asks || self.held.is_some() || OPEN.load(Ordering::Relaxed);
+        let away = hand::away_at_work(self.twin, &work);
+        let out = hand::steps_aside(&mut self.aside, away, wanted) || covered;
         let before = self.text();
         if let Some(said) = hand::said(&before) {
             let end = NSRange::new(before.encode_utf16().count(), 0);
@@ -609,7 +710,6 @@ impl Pet {
                 let d = hand::den().icon;
                 let p = NSPoint::new(d.0 + d.2 / 2.0, d.1);
                 self.area = screen_of(mtm, p).unwrap_or(self.area);
-                self.called = Some((p.x, self.area.y + self.area.h - SIZE / 2.0 - 10.0));
                 self.unfold();
                 if !typed.is_empty() {
                     let end = NSRange::new(self.text().encode_utf16().count(), 0);
@@ -631,7 +731,6 @@ impl Pet {
             } else {
                 let p = NSEvent::mouseLocation();
                 self.area = screen_of(mtm, p).unwrap_or(self.area);
-                self.called = Some((p.x, p.y));
                 self.unfold();
                 // ⌥ alone began to record before the rest of the keys came. A phrase already
                 // being recognized is the person's, and it goes on
@@ -641,15 +740,29 @@ impl Pet {
             }
         }
         match PRESSED.swap(0, Ordering::Relaxed) {
+            // the command is still being said: Return ends that, and the next one sends it whole
+            SEND if hears => wish = Some(Wish::Mic(false)),
+            SEND if tells::ear().recognizes => {}
             SEND => {
                 let text = self.text().trim().to_string();
                 if !text.is_empty() {
                     self.line.setString(&NSString::from_str(""));
                     self.fold();
+                    self.sent = Some(Instant::now());
                     wish = Some(Wish::Say(text));
                 }
             }
-            FOLD => self.fold(),
+            FOLD => {
+                let open = OPEN.load(Ordering::Relaxed);
+                self.fold();
+                if hears {
+                    // closed in the middle of a phrase: it is not to be carried out
+                    wish = Some(Wish::Forget);
+                } else if !open {
+                    hand::SHUT.store(true, Ordering::Relaxed);
+                    self.guest = false;
+                }
+            }
             TALK => {
                 // with nothing typed it is a command of its own: the pill is enough
                 if self.text().trim().is_empty() {
@@ -659,6 +772,7 @@ impl Pet {
                 wish = Some(Wish::Mic(true));
             }
             HUSH => wish = Some(Wish::Mic(false)),
+            STOP => wish = Some(Wish::Stop),
             _ => {}
         }
         // the agent may type and click now: none of that is for the line
@@ -666,10 +780,12 @@ impl Pet {
             self.fold();
         }
         // the waves and the shadow are not it: clicks there are for the program behind
-        let over = self.over(NSEvent::mouseLocation());
+        let p = NSEvent::mouseLocation();
+        let over = self.over(p);
         self.touched = if over { self.touched.or(Some(Instant::now())) } else { None };
         // while the agent works a press may be its own: the person's hand rests on it first
-        let rests = self.touched.is_some_and(|t| t.elapsed() > Duration::from_millis(250));
+        let top = NSScreen::screens(mtm).iter().next().map_or(0.0, |s| s.frame().size.height);
+        let rests = self.rests.now((p.x, p.y), over, work.at.map(|(x, y)| (x, top - y)));
         let through = self.gone > 0.0 || self.tucked > 0.5 || !(self.held.is_some() || (over && (!works || rests)));
         if self.window.ignoresMouseEvents() != through {
             self.window.setIgnoresMouseEvents(through);
@@ -687,24 +803,24 @@ impl Pet {
         // up quickly but not at a bound, down slowly
         let loud = now.level as f64;
         self.level = if loud > self.level { self.level + (loud - self.level) * (1.0 - (-dt * 30.0).exp()) } else { loud.max(self.level * 0.9) };
-        let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let to = Flow::of(self.look.0, if calm { 100.0 } else { self.look.1.elapsed().as_secs_f32() }, self.level as f32, self.warm as f32);
-        self.flow = self.flow.toward(to, 1.0 - (-dt * 14.0).exp() as f32);
-        // what it was called for is over
-        if self.guest && !OPEN.load(Ordering::Relaxed) && !voice && !by_button && wish.is_none() && self.held.is_none() && !self.turn.pending() && !self.reading.holds() {
-            (self.guest, self.called) = (false, None);
+        // what it was called for is over, the work too
+        let goes = !hand::told_by_cursor(self.stays, self.cursor, &work) && (work.busy || work.end.is_some() || self.sent.is_some_and(|t| t.elapsed() < Duration::from_secs(3)) || (self.sent.is_some() && matches!(now.look, Dots::Thinking | Dots::Working | Dots::Question)));
+        if !goes {
+            self.sent = None;
         }
-        self.settle(mtm, &work, (open, hears, by_button), out, dt, was);
+        if self.guest && !goes && !OPEN.load(Ordering::Relaxed) && !voice && !by_button && wish.is_none() && self.held.is_none() && !self.turn.pending() && !self.reading.holds() {
+            self.guest = false;
+        }
+        self.settle(mtm, &work, (open, hears), out, dt, was);
         self.enliven(hears);
         wish
     }
 
-    /// Whether `p` is on the plate or the face, or on the cross at the plate's corner.
+    /// Whether `p` is on the plate, or on the cross at the plate's corner.
     fn over(&self, p: NSPoint) -> bool {
-        let Form { w, h, line, .. } = self.form;
-        let (x, y) = plate_at(self.at, (w, h), self.side, self.room());
-        let out = if line > 0.0 { 6.0 } else { 0.0 };
-        within(rect(x - out, y, w + out, h + out), p)
+        let (x, y) = plate_at(self.at, self.form.size(), self.side, self.room());
+        let out = if OPEN.load(Ordering::Relaxed) { 5.0 } else { 0.0 };
+        within(rect(x - out, y, self.form.w + out, self.form.h + out), p)
     }
 
     /// Follows the mouse that holds it; a click without a move unfolds the line.
@@ -738,8 +854,7 @@ impl Pet {
         self.held = None;
         hand::set_den(|d| d.over = false);
         if !moved {
-            let on_face = (start.x - self.at.0).hypot(start.y - self.at.1) <= SMALL / 2.0;
-            if !on_face && !OPEN.load(Ordering::Relaxed) && self.reading.click() {
+            if !OPEN.load(Ordering::Relaxed) && self.reading.click() {
                 return;
             }
             if !works {
@@ -747,7 +862,6 @@ impl Pet {
             }
             return;
         }
-        self.called = None;
         if over {
             self.fold();
             self.give_back();
@@ -765,7 +879,7 @@ impl Pet {
     }
 
     /// Moves and grows a step towards what it has to be now.
-    fn settle(&mut self, mtm: MainThreadMarker, work: &Work, (open, hears, by_button): (bool, bool, bool), out: bool, dt: f64, was: (f64, f64)) {
+    fn settle(&mut self, mtm: MainThreadMarker, work: &Work, (open, hears): (bool, bool), out: bool, dt: f64, was: (f64, f64)) {
         let p = NSEvent::mouseLocation();
         if p != self.pointer.0 {
             self.pointer = (p, Instant::now());
@@ -782,23 +896,44 @@ impl Pet {
                 }
             }
         }
-        let told = self.told.as_ref().or(work.end.as_ref()).map(|(_, t)| t.as_str());
-        let news = matches!(self.look.0, Dots::Thinking | Dots::Problem) && !work.busy && self.text.1.elapsed() < TOLD;
-        let says = if work.asks && !hears {
-            Some(tr!("Waiting for your answer"))
-        } else if hears {
-            // the waves say it when the key is held; what the button began needs a button to end it
-            by_button.then(|| tr!("Listening"))
-        } else {
-            told.or(news.then_some(self.text.0.as_str()))
+        let news = matches!(self.look.0, Dots::Thinking | Dots::Problem) && !work.busy && (self.sent.is_some() || self.text.1.elapsed() < TOLD);
+        let works = work.busy && !work.asks;
+        let said = tells::now(work, &if open { self.text() } else { String::new() });
+        // the words being said, and for a moment what they became; in the line they have joined the text
+        let live = match &said {
+            Some(Said::Phrase(t)) if !open || hand::heard("").is_some() => Some(t.clone()),
+            _ => None,
+        };
+        let says = match said {
+            Some(Said::Listens | Said::Phrase(_)) => Some(tr!("Listening").to_string()),
+            Some(Said::Recognizes) => Some(tr!("Recognizing…").to_string()),
+            Some(Said::Asks) => Some(tr!("Waiting for your answer").to_string()),
+            Some(Said::Works(t) | Said::Missed(t) | Said::Ended(_, t)) => Some(t),
+            None => news.then(|| self.text.0.clone()),
         };
         let says = says.map(|s| s.replace(['\r', '\n'], " "));
-        let elsewhere = open || hears || out || work.asks || dragged;
+        let elsewhere = open || hears || out || work.busy || dragged;
         let over = self.touched.is_some();
         let words = &self.words;
         let says = self.reading.says(says.as_deref(), |s| wide(words, s) > WORDS, over, elsewhere);
+        let hint = wide(&self.hint, tr!("Talk or type")) + 6.0;
         let to = match &says {
-            _ if open => Form::open(self.tall()),
+            _ if live.is_some() => {
+                let text = live.as_deref().unwrap_or_default();
+                let long = wide(&self.ruler, text);
+                self.row = (long, hand::many(long, text));
+                let said = NSString::from_str(text);
+                if !self.live.stringValue().isEqualToString(&said) {
+                    self.live.setStringValue(&said);
+                }
+                Form::open(long, self.live_tall().min(TALL), self.row.1, hears)
+            }
+            _ if open => {
+                let text = self.text();
+                let long = wide(&self.ruler, &text);
+                self.row = (long, hand::many(long, &text));
+                Form::open(if text.is_empty() { hint } else { long }, self.tall(), self.row.1, hears)
+            }
             Some(says) => {
                 let own = wide(&self.words, says);
                 if self.reading.whole() {
@@ -808,11 +943,21 @@ impl Pet {
                     Form::whole(w, tall.ceil().min(READ_TALL))
                 } else {
                     self.words.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
-                    Form::pill(own, hears)
+                    Form::pill(own, hears || works)
                 }
             }
-            None => REST,
+            None => {
+                self.words.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+                Form::rest(wide(&self.words, hand::at_rest()))
+            }
         };
+        let idle = !open && live.is_none() && says.is_none();
+        if self.idle != idle {
+            self.idle = idle;
+            self.paint();
+        }
+        let live = live.is_some();
+        hide(&self.clip, !live);
         let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         let step = |rate: f64| if calm { 1.0 } else { 1.0 - (-dt * rate).exp() };
         let before = (self.form, was, self.side, self.gone, self.tucked);
@@ -821,23 +966,24 @@ impl Pet {
             self.door = d;
         }
         // with the panel open it looks out of there
-        let inside = !dragged && !open && !(out && self.gone > 0.0) && (den.panel.is_some() || !(self.stays || self.guest));
+        let inside = !dragged && !open && !(out && self.gone > 0.0) && (den.panel.is_some() || !(self.lives || self.guest));
         self.tucked = hand::fly(self.tucked, inside, dt, calm);
-        if self.gone == 1.0 && out && !self.stays && !self.guest {
+        if self.gone == 1.0 && out && !self.lives && !self.guest {
             // it is the cursor now, and the engine shows that
             self.tucked = 1.0;
         }
         hand::set_den(|d| d.inside = self.tucked);
-        self.form = self.form.toward(to, step(18.0));
+        self.form = self.form.toward(to, step(24.0));
+        let focus = self.focus;
+        self.focus = go(focus, if open { 1.0 } else { 0.0 }, step(11.0), 0.01);
         self.gone = hand::fly(self.gone, out, dt, calm);
         if !dragged {
-            let home = self.called.unwrap_or_else(|| self.home.middle(self.area));
+            let home = self.home.middle(self.area);
             // out of sight it has no way to go
             let k = if self.tucked == 1.0 { 1.0 } else { step(13.0) };
             self.base = (go(self.base.0, home.0, k, 0.5), go(self.base.1, home.1, k, 0.5));
-            if self.form.w < REST.w + 2.0 {
-                self.side = hand::sides(home, self.area);
-            }
+            let (left, up) = hand::sides(home, self.area);
+            self.side = (go(self.side.0, left, k, 0.01), if open { self.side.1 } else { up });
         }
         // out of sight there is nothing to move
         if self.gone < 1.0 {
@@ -846,145 +992,166 @@ impl Pet {
         let quiet = !open && says.is_none() && self.look.0 == Dots::Ready && self.held.is_none();
         let idle = quiet && self.pointer.1.elapsed() > AWAY;
         let alpha = self.window.alphaValue();
-        let want = if idle { 0.0 } else { self.way().2 };
+        let want = if idle { 0.0 } else { self.way().1 };
         if alpha != want {
             let next = alpha + (want - alpha) * step(if idle { 4.0 } else { 18.0 });
             self.window.setAlphaValue(if (want - next).abs() < 0.02 { want } else { next });
         }
-        if before != (self.form, self.at, self.side, self.gone, self.tucked) || open || hears {
+        if before != (self.form, self.at, self.side, self.gone, self.tucked) || focus != self.focus || open || hears || live {
             self.lay_out();
         }
-        let folded = self.form.line < 0.02;
-        let plain = !hears || !(by_button || open);
-        hide(&self.stop, plain);
-        hide(&self.bars, !hears);
-        hide(&self.mic, hears || (folded && self.form.pill > 0.98));
-        hide(&self.send, folded);
+        let folded = self.form.line < 0.02 || !open;
+        hide(&self.stop, !hears);
+        let recognizes = matches!(self.look.0, Dots::Thinking) && tells::ear().recognizes;
+        hide(&self.bars, !((hears || recognizes) && (open || live)));
+        hide(&self.halt, hears || !works);
+        // one button in one place: what it does is what there is to do now
+        let typed = open && !self.text().trim().is_empty();
+        hide(&self.mic, hears || works || typed || live || !(open || self.idle));
+        hide(&self.send, folded || hears || works || live || !typed);
     }
 
     /// Puts everything in its place for the present form.
     fn lay_out(&mut self) {
-        let Form { w, h, line, pill } = self.form;
-        let (x, y) = plate_at(self.at, (w, h), self.side, self.room());
-        let frame = rect((x - MARGIN).round(), (y - MARGIN).round(), (w + 2.0 * MARGIN).round(), (h + 2.0 * MARGIN).round());
+        let Form { w, h, line, pill, .. } = self.form;
+        let all = self.form.size();
+        let (x, y) = plate_at(self.at, all, self.side, self.room());
+        let frame = rect((x - MARGIN).round(), (y - MARGIN).round(), (all.0 + 2.0 * MARGIN).round(), (all.1 + 2.0 * MARGIN).round());
         if self.window.frame() != frame {
             self.window.setFrame_display(frame, false);
         }
         self.root.setFrameSize(frame.size);
-        // only the face flies into the menu bar
-        let solid = (1.0 - 2.0 * self.tucked).max(0.0);
-        let plate = solid == 1.0;
-        if self.window.hasShadow() != plate {
-            self.window.setHasShadow(plate);
-        }
-        let round = SIZE / 2.0 + (ROUND - SIZE / 2.0) * line;
-        for v in [&**self.glass, &*self.shade] {
-            v.setFrame(rect(MARGIN, MARGIN, w, h));
-            v.setAlphaValue(solid);
+        let inside = self.form.inside();
+        for (k, v) in self.soft.iter().enumerate() {
+            let out = k as f64 + 1.0;
+            v.setFrame(rect(MARGIN - out, MARGIN - out, w + 2.0 * out, h + 2.0 * out));
+            v.setAlphaValue(self.form.plate());
             if let Some(l) = v.layer() {
-                l.setCornerRadius(round);
+                l.setCornerRadius(self.form.round() + out);
             }
         }
-        // the picture has room for the waves round the face
-        let small = SMALL * self.way().1;
-        let out = (SMALL - small) / 2.0 - figure::PAD * small / SIZE;
-        let whole = small * figure::SIDE / SIZE;
-        self.face.setFrame(rect(MARGIN + INSET + out, MARGIN + h - INSET - SMALL + out, whole, whole));
+        let open = OPEN.load(Ordering::Relaxed);
+        for v in [&**self.glass, &*self.shade] {
+            v.setFrame(rect(MARGIN, MARGIN, w, h));
+            v.setAlphaValue(self.form.plate());
+            if let Some(l) = v.layer() {
+                l.setCornerRadius(self.form.round());
+            }
+        }
+        if let Some(l) = self.shade.layer() {
+            let t = hand::tint(self.dark);
+            l.setBorderWidth(1.0);
+            l.setBorderColor(Some(&color(t.ink, t.edge * (1.0 - self.focus)).CGColor()));
+        }
+        // the line has the keyboard: it shows that
+        let (out, seen) = hand::ring(self.focus);
+        self.ring.setFrame(rect(MARGIN - out, MARGIN - out, w + 2.0 * out, h + 2.0 * out));
+        self.ring.setAlphaValue(seen * line);
+        if let Some(l) = self.ring.layer() {
+            l.setBorderWidth(out + 0.5);
+            l.setBorderColor(Some(&super::panel::orange().CGColor()));
+            l.setCornerRadius(self.form.round() + out);
+        }
+        // the button is larger in the line than on the pill
+        let side = DOT + (KNOB - DOT) * line;
+        let gap = 4.0 + (REAR - 4.0) * line;
+        let button = NSPoint::new(MARGIN + w - gap - side, MARGIN + gap);
+        for b in [&self.stop, &self.halt, &self.mic] {
+            resize(b, side);
+            b.setFrameOrigin(button);
+            b.setAlphaValue(inside.max(pill));
+        }
+        let button = NSPoint::new(MARGIN + w - REAR - KNOB, MARGIN + REAR);
+        self.send.setFrameOrigin(button);
+        self.send.setAlphaValue(inside);
+        // with no button there the loudness is in its place
+        let bars = if self.stop.isHidden() { button.x + KNOB - BARS.0 - 6.0 } else { button.x - 8.0 - BARS.0 };
+        self.bars.setFrameOrigin(NSPoint::new(bars, button.y + (KNOB - BARS.1) / 2.0));
+        self.bars.setAlphaValue(inside);
 
-        let left = MARGIN + INSET + SMALL + 12.0;
-        let right = MARGIN + w - 10.0;
-        let knobs = MARGIN + (SIZE - KNOB) / 2.0;
-        let hears = self.look.0 == Dots::Listening;
-        self.send.setFrameOrigin(NSPoint::new(right - KNOB, knobs));
-        let empty = self.text().trim().is_empty();
-        self.send.setAlphaValue(line * if empty { 0.35 } else { 1.0 });
-        // with the line the stop button takes the microphone's place
-        let second = right - KNOB - (KNOB + 8.0) * line;
-        self.mic.setFrameOrigin(NSPoint::new(second, knobs));
-        self.mic.setAlphaValue(line.max(1.0 - pill) * solid);
-        self.stop.setFrameOrigin(NSPoint::new(second, knobs));
-        // with the key held they stand where the microphone was
-        let bars = if pill + line < 0.02 { second + (KNOB - BARS.0) / 2.0 } else { second - 12.0 - BARS.0 };
-        self.bars.setFrameOrigin(NSPoint::new(bars, MARGIN + (SIZE - BARS.1) / 2.0));
-
-        let end = if hears { bars } else { second } - 12.0;
-        let pad = (SIZE - 18.0) / 2.0;
-        let column = rect(left, MARGIN + pad, (end - left).max(1.0), (h - 2.0 * pad).max(1.0));
-        self.scroll.setFrame(column);
-        self.scroll.setAlphaValue(line);
-        self.scroll.setHidden(line < 0.02);
-        self.hint.setFrame(rect(left - 2.0, MARGIN + pad - 1.0, column.size.width, 20.0));
-        self.hint.setAlphaValue(line);
-        self.hint.setHidden(line < 0.02 || !self.text().is_empty());
-        let room = if hears { end } else { right } - left;
-        self.words.setFrame(rect(left - 4.0, MARGIN + pad, (room + 4.0).max(1.0), (h - 2.0 * pad).max(1.0)));
+        // the button of a tall line is under its text, which has all of the width
+        let (left, pad, many) = (MARGIN + SIDE, (HIGH - 18.0) / 2.0, (open || !self.clip.isHidden()) && self.row.1);
+        let end = if !self.bars.isHidden() { bars } else { button.x } - 10.0;
+        let room = if many { WIDE - 2.0 * SIDE } else { (end - left).max(1.0) };
+        let under = if many { KNOB } else { 0.0 };
+        self.scroll.setFrame(rect(left, MARGIN + pad + under, room, (h - 2.0 * pad - under).max(1.0)));
+        self.scroll.setAlphaValue(inside);
+        self.scroll.setHidden(line < 0.02 || !open || !self.clip.isHidden());
+        let place = self.scroll.frame();
+        let slide = (!self.scroll.isHidden() && line > 0.98).then(|| hand::slider(self.scroll.documentVisibleRect().origin.y, place.size.height, self.line.frame().size.height)).flatten();
+        if let Some((from, long)) = slide {
+            let tall = place.size.height;
+            self.slide.setFrame(rect(MARGIN + w - SLIDE - 5.0, place.origin.y + tall * (1.0 - from - long), SLIDE, tall * long));
+        }
+        hide(&self.slide, slide.is_none());
+        // the last words stay in sight when there are more than fit
+        if !self.clip.isHidden() {
+            let frame = rect(left - 2.0, MARGIN + pad + under - 0.5, room + 4.0, (h - 2.0 * pad - under + 1.0).max(1.0));
+            self.clip.setFrame(frame);
+            let tall = self.live_tall();
+            let low = if tall > frame.size.height { 0.0 } else { frame.size.height - tall };
+            self.live.setFrame(rect(0.0, low, if self.row.1 { room + 4.0 } else { self.row.0 + 8.0 }, tall));
+            self.clip.setAlphaValue(inside);
+        }
+        self.hint.setFrame(rect(left - 2.0, MARGIN + pad - 0.5, (end - left).max(1.0), 18.0));
+        self.hint.setAlphaValue(inside);
+        self.hint.setHidden(line < 0.02 || !self.clip.isHidden() || (open && !self.text().is_empty()));
+        let tail = if self.halt.isHidden() && self.stop.isHidden() && self.mic.isHidden() { 14.0 } else { 9.0 + DOT + 4.0 };
+        self.words.setFrame(rect(MARGIN + 12.0, MARGIN + 5.0, (w - 14.0 - tail + 4.0).max(1.0), (h - 10.0).max(1.0)));
         self.words.setAlphaValue(pill);
         self.words.setHidden(pill < 0.02 || line > 0.5);
-        self.cross.setFrameOrigin(NSPoint::new(MARGIN - 6.0, MARGIN + h - CROSS + 6.0));
-        self.cross.setAlphaValue(line);
-        self.cross.setHidden(line < 0.02);
+        let (aside, above) = hand::CORNER;
+        self.cross.setFrameOrigin(NSPoint::new(MARGIN + aside, MARGIN + all.1 - CROSS + above));
+        // only under the pointer: Esc and a click elsewhere fold it up too
+        let near = if self.halt.isHidden() { inside.max(pill) * self.warm } else { 0.0 };
+        self.cross.setAlphaValue(near);
+        self.cross.setHidden(near < 0.02);
     }
 
-    /// The next picture of the face and of the loudness.
+    /// The next picture of the loudness.
     fn enliven(&mut self, hears: bool) {
-        if self.faced.is_some_and(|t| t.elapsed() < STEP) || self.window.alphaValue() == 0.0 {
+        // at rest it only breathes: half as many pictures are enough
+        let step = if self.idle && self.look.0 == Dots::Ready && self.held.is_none() { STEP * 2 } else { STEP };
+        if self.faced.is_some_and(|t| t.elapsed() < step) || self.window.alphaValue() == 0.0 {
             return;
         }
         self.faced = Some(Instant::now());
         let t = self.born.elapsed().as_secs_f32();
-        if hears {
-            self.bars.setImage(bars(self.level, t as f64).as_deref());
+        if !self.bars.isHidden() {
+            self.bars.setImage(bars(hears.then_some(self.level), t as f64, hand::tint(self.dark).ink).as_deref());
         }
-        let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
-        let pose = if calm {
-            face::STILL
-        } else {
-            let p = NSEvent::mouseLocation();
-            let gaze = (face::MIDDLE.0 + 2.0 * (p.x - self.at.0) as f32, face::MIDDLE.1 - 2.0 * (p.y - self.at.1) as f32);
-            let mut pose = face::pose(t, self.look.0, self.level as f32, Some(gaze));
-            if self.held.is_some_and(|(_, _, moved)| moved) {
-                // lifted off the ground: it looks ahead with wide eyes
-                (pose.big, pose.look) = (1.25, (0.0, 0.0));
-            }
-            pose
-        };
-        let figure = Figure { t: if calm { 0.0 } else { t }, since: if calm { 100.0 } else { self.look.1.elapsed().as_secs_f32() }, pose, ..self.figure() };
-        self.draw(figure.rounded());
     }
 
-    fn figure(&self) -> Figure {
-        Figure { look: self.look.0, since: 100.0, t: 0.4, flow: self.flow, pose: face::STILL, room: 0.2 }
-    }
-
-    fn draw(&mut self, f: Figure) {
-        if self.drawn != Some(f) {
-            let scale = self.window.backingScaleFactor().max(1.0) as f32;
-            self.face.setImage(mac::square(figure::render(&f, scale), figure::SIDE).as_deref());
-            self.drawn = Some(f);
-        }
+    /// How tall the words of the running phrase are, on as many rows as they take.
+    fn live_tall(&self) -> f64 {
+        let w = if self.row.1 { WIDE - 2.0 * SIDE + 4.0 } else { 100_000.0 };
+        self.live.cell().map_or(18.0, |c| c.cellSizeForBounds(rect(0.0, 0.0, w, 100_000.0)).height.ceil().max(18.0))
     }
 
     /// For the pictures: how it looks with `text` in the open line, or folded up.
-    pub fn sample(mtm: MainThreadMarker, look: Dots, says: &str, text: Option<&str>, button: bool, whole: bool) -> Retained<NSView> {
+    pub fn sample(mtm: MainThreadMarker, look: Dots, says: &str, text: Option<&str>, (near, whole, dark): (bool, bool, bool), work: &Work) -> Retained<NSView> {
         let mut pet = Pet::new(mtm);
+        pet.dark = dark;
+        pet.paint();
+        OPEN.store(text.is_some(), Ordering::Relaxed);
         pet.look = (look, Instant::now());
         pet.text = (says.to_string(), Instant::now());
         pet.level = 0.8;
-        (pet.stays, pet.tucked) = (true, 0.0);
-        pet.flow = Flow::of(look, 0.4, 0.8, 0.0);
+        (pet.stays, pet.lives, pet.tucked) = (true, true, 0.0);
         pet.area = Area { x: 0.0, y: 0.0, w: 1440.0, h: 900.0 };
-        pet.form.w = if text.is_some() { WIDE } else { REST.w };
         pet.lay_out();
         pet.line.setString(&NSString::from_str(text.unwrap_or_default()));
+        // the pointer is on a line with a text: the cross is there
+        pet.warm = if near || text.is_some_and(|t| !t.is_empty()) { 1.0 } else { 0.0 };
         // as long as any way to a new form takes
         for k in 0..120 {
             if whole && k == 60 {
                 pet.reading.click();
             }
-            pet.settle(mtm, &Work::default(), (text.is_some(), look == Dots::Listening, button), false, 0.1, pet.at);
+            pet.settle(mtm, work, (text.is_some(), look == Dots::Listening), false, 0.1, pet.at);
         }
-        pet.bars.setImage(bars(0.8, 0.4).as_deref());
-        pet.draw(pet.figure());
+        pet.bars.setImage(bars((look == Dots::Listening).then_some(0.8), 0.4, hand::tint(dark).ink).as_deref());
+        OPEN.store(false, Ordering::Relaxed);
         pet.window.setContentView(None);
         pet.root.clone().into_super()
     }

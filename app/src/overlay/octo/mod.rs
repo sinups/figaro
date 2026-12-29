@@ -19,11 +19,16 @@ mod sound;
 #[cfg(target_os = "windows")]
 pub mod win;
 
+#[cfg(target_os = "macos")]
+use super::dots::Dots;
 use crate::activity::{Activity, Hears, Phase};
+use crate::tr;
 use crate::engine::protocol::{How, ShowAct};
 use crate::engine::Rect;
 #[cfg(target_os = "windows")]
 use dx::Painter;
+#[cfg(target_os = "macos")]
+pub use metal::drawable;
 #[cfg(target_os = "macos")]
 use metal::Painter;
 use paint::{Paint, View};
@@ -68,6 +73,20 @@ pub struct Step {
     pub says: bool,
 }
 
+/// It thinks this long, in seconds, before it says so.
+const LONG_THOUGHT: f32 = 4.0;
+
+/// The words beside it: what it hears and what is wrong always, what it does if the person wants
+/// that, and that it thinks only when it is long.
+pub fn words(step: &Step, v: &super::Visual, does: bool, toots: bool) -> Option<String> {
+    if step.act == Act::Praise {
+        // over an open note one bubble is enough
+        return step.says.then(|| if toots { tr!("TOOT-TOOT!") } else { tr!("Glad to help!") }.to_string());
+    }
+    let shows = v.doing || step.act == Act::Done || step.act == Act::Think && v.phase_t > LONG_THOUGHT;
+    v.label.clone().filter(|_| step.says || matches!(step.act, Act::Wait | Act::Error) || does && shows)
+}
+
 /// An agent of another program that has acted and gone quiet may still go on for this long.
 const QUIET: Duration = Duration::from_secs(8);
 
@@ -81,11 +100,11 @@ impl Step {
             Look::Listening => Act::Listen,
             Look::Thinking => Act::Think,
             Look::Error => Act::Error,
+            Look::Paused => Act::Halt,
             _ => Act::Rest,
         };
-        let here = super::hand::HERE.load(std::sync::atomic::Ordering::Relaxed);
-        // the same as `Yields`: with a face at hand it comes out only to act, and never for a question
-        let other = work.out || work.busy && !work.asks && !here;
+        // the same as `Yields`: the one at work comes out only to act
+        let other = work.out;
         Step { act, nth: 0, at: None, click: None, side: false, how: None, voice, called: if act == Act::Praise { !work.out } else { !other && (!work.busy || matches!(act, Act::Listen | Act::Think)) }, says: true }
     }
 
@@ -212,7 +231,7 @@ impl Teller {
             Act::Error => Act::Missed,
             a => a,
         };
-        Step { act, voice: heard.voice, ..told }
+        Step { act, voice: heard.voice, says: heard.says, ..told }
     }
 }
 
@@ -256,7 +275,7 @@ impl Stroke {
             self.far += d.abs();
         }
         self.turns.retain(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500));
-        if self.turns.len() >= 3 {
+        if self.turns.len() >= 5 {
             self.until = Some(now + Duration::from_millis(1100));
         }
         self.until.is_some_and(|t| now < t)
@@ -326,8 +345,9 @@ impl Play {
         };
         let act = if goal.is_some() && act == Act::Think { Act::Aim } else { act };
         let (s, size) = (n.screen, self.size);
-        // only when it has nothing in its arms
-        let free = goal.is_none() && called && matches!(act, Act::Rest | Act::Think | Act::Wait | Act::Pause | Act::Halt | Act::Tell | Act::Done);
+        // only when it has nothing in its arms; when the work is done the person's pointer goes
+        // off to the next thing, and that is no stroking
+        let free = goal.is_none() && called && matches!(act, Act::Rest | Act::Think | Act::Wait | Act::Pause | Act::Halt | Act::Tell);
         if !free {
             // at work the pointer moves by the agent's hand, not the person's
             self.stroke = Stroke { x: n.pointer.0, ..Stroke::default() };
@@ -456,6 +476,69 @@ fn pose(color: u32, how: Option<How>, before: Act, act: Act, at: Point, body: Po
         (0..6).for_each(|_| o.step(1.0 / 60.0, &i));
     }
     painter.picture(&o, &Paint::of(color), View { left: 0.0, top: 0.0, scale }, size.0, size.1)
+}
+
+/// It in the panel under the icon in the menu bar: small, in a square picture of its own, it
+/// shows how things are.
+#[cfg(target_os = "macos")]
+pub struct Small {
+    painter: Painter,
+    body: Octopus,
+    color: u32,
+    was: Option<Instant>,
+}
+
+#[cfg(target_os = "macos")]
+impl Small {
+    /// The side of the picture, and the place in it where the octopus sits.
+    pub const SIDE: f64 = 88.0;
+    pub const SEAT: Point = (44.0, 66.0);
+    /// How wide it sits.
+    const WIDE: f64 = 44.0;
+
+    /// None: this computer cannot draw it, and the words are there alone.
+    pub fn new(color: u32) -> Option<Small> {
+        let painter = Painter::new().map_err(|e| eprintln!("The octopus cannot be drawn: {}", e)).ok()?;
+        // its arms lie a little lower than its middle
+        let body = Octopus::new((Small::SEAT.0, Small::SEAT.1 - 0.7 * Small::WIDE / 4.4), Small::WIDE);
+        Some(Small { painter, body, color, was: None })
+    }
+
+    /// The next picture, `scale` pixels a point: its size and the pixels, red first, multiplied
+    /// by their opacity.
+    pub fn next(&mut self, look: Dots, voice: f32, calm: bool, scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+        let dt = self.was.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
+        self.step(look, voice, calm, dt);
+        self.picture(scale)
+    }
+
+    fn step(&mut self, look: Dots, voice: f32, calm: bool, dt: f32) {
+        let act = match look {
+            Dots::Ready | Dots::Off => Act::Rest,
+            Dots::Listening => Act::Listen,
+            Dots::Thinking => Act::Think,
+            Dots::Working => Act::Work(false),
+            Dots::Question => Act::Wait,
+            Dots::Done => Act::Done,
+            Dots::Problem => Act::Missed,
+        };
+        let far = (-1e4, -1e4, 1e4, 1e4);
+        self.body.step(dt, &Input { act, goal: None, near: None, nth: 0, side: false, presses: 0, how: None, screen: far, voice, calm });
+        // it is not heard here
+        self.body.sounds.clear();
+    }
+
+    fn picture(&mut self, scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+        self.painter.picture(&self.body, &Paint::of(self.color), View { left: 0.0, top: 0.0, scale }, Small::SIDE, Small::SIDE)
+    }
+
+    /// For the pictures: as it is after a while of the same.
+    pub fn still(look: Dots, scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+        let mut s = Small::new(COLORS[0])?;
+        (0..60).for_each(|_| s.step(Dots::Ready, 0.0, false, 1.0 / 60.0));
+        (0..70).for_each(|_| s.step(look, 0.6, false, 1.0 / 60.0));
+        s.picture(scale)
+    }
 }
 
 /// Everything it can show, on light and on dark: `--overlay-snapshot OUT.png octopus`.
@@ -803,7 +886,7 @@ mod tests {
             p.next(at(step(Act::Think)));
             p.stroke.until.is_some()
         };
-        assert!(glad(Act::Think) && !glad(Act::Drag));
+        assert!(glad(Act::Think) && !glad(Act::Drag) && !glad(Act::Done));
     }
 
     #[test]

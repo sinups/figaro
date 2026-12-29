@@ -4,9 +4,42 @@ What a person notices in each version. Every pull request that changes something
 
 ## Unreleased
 
+Figaro asks only about what is really done, and on Windows its questions can be read to the end.
+
 ### New
 
 - Figaro can show you things by drawing on the screen: ask “where do I put the phone number?” or “circle the largest order”, and it circles the place, draws an arrow and writes a few words by hand next to it. It presses nothing, your clicks go through the drawing, and the drawing goes along when you scroll. Esc or “erase it” wipes it off.
+- The line to type in now comes out above, in the middle of the screen, and not at the pointer. It is short, light or dark as your system is, grows with the text and has one button: microphone, send or stop.
+- With the line on the screen a small field stays there, one word and a microphone wide. Click it, and the line opens; a cross puts it away until you call it again.
+- While Figaro listens there is a button that ends the recording, and a cross that throws the phrase away.
+- You see your words while you are still speaking, in the line or at the pointer.
+- The line on the screen and the key with the cursor now tell the same things in the same words, and never in two places at once.
+- Words at the pointer, answers and the button “Go on” are now on Windows too.
+- While Figaro works, your command stays in sight beside a button that stops it. When Figaro's cursor is the octopus, the field steps aside and the octopus comes out at your pointer; Esc or the word “stop” stops it then.
+- Questions look the same on Mac and Windows: the buttons “Yes” and “No”, and a line with a microphone to answer in.
+- Enter says “yes” to a question and goes on with a stopped task, as on a Mac. (Windows)
+- Esc stops the whole task at a question too. Before, it only said “no” to that one step, and Figaro went on another way. To refuse just the step, say “no” or click “No”.
+
+### Better
+
+- Figaro's answers are short and plain: one or two sentences, the result first, without paths, web addresses and names of keys, unless you asked for them.
+- After a command typed in the line, the program in front gets the keyboard back in the same place, so what was selected can be deleted or opened. (Windows)
+- Figaro presses the Delete key where it means Delete, and not Backspace: files are deleted from the keyboard. (Windows)
+- Before deleting, Figaro asks in words, “delete what is selected, for good”, and not by the names of keys. After your “yes” it answers the system's own question about the same files itself.
+- When Figaro says which files it moves, it names the folders as you see them, “Downloads › Documents”, not as paths.
+
+### Fixed
+
+- After Esc the next task no longer stops at its first click, with “you clicked or pressed a key” when nobody did.
+- “Done” is seen at the end of every task that went well, also when Figaro thought for a while after the last step.
+- The octopus shows hearts only when you thank or praise it. At the end of a task it just nods.
+- “Enough” said in Russian, and “enough, thanks” or “stop, please” in every language, stop the task at once.
+- Figaro no longer says “the reply is written, shall I send it?” when the text did not go into the field: it puts that right first, then asks.
+- After your “no” Figaro just says what it did not do. It no longer calls that a failure and does not offer to go on.
+- When a click into a panel over the other windows did not move the caret there, Figaro no longer types into the program behind it: it stops and looks again. (Mac)
+- A text of several lines goes into a page's field in one step. (Windows)
+- A click on a file in a folder now selects it instead of opening it. (Windows)
+- A long question from Figaro is shown whole, on several lines, instead of being cut off after the first words. (Windows)
 
 ## 0.4.35 - 2026-12-28
 
