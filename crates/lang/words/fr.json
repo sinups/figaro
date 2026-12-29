@@ -60,13 +60,6 @@
   "pas",
   "attend"
  ],
- "pilot.glad": [
-  "super",
-  "parfait",
-  "génial",
-  "excellent",
-  "formidable"
- ],
  "pilot.not_glad": [
   "non",
   "ne",
@@ -131,6 +124,9 @@
   "suffit",
   "toi",
   "ça"
+ ],
+ "pilot.calls_off_kindly": [
+  "merci"
  ],
  "pilot.calls_off_not_alone": [
   "toi",

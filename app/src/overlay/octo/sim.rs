@@ -823,20 +823,14 @@ impl Octopus {
             Act::Praise => self.purr(age - TOOTS, 4),
             Act::Pet => self.purr(age, 0),
             Act::Done => {
-                if age < 1.3 {
-                    self.pose = Pose::Joy;
-                    self.lid.to = 0.6;
-                    self.yaw.to = (age * 13.0).sin() * 0.28;
-                    if self.beats(age, 0.35) {
-                        self.burst(if self.beat % 2 == 1 { Sign::Heart } else { Sign::Star }, 2);
-                        if self.beat == 1 {
-                            self.sounds.push(Sound::Done);
-                        }
-                    }
-                } else {
-                    self.pose = Pose::Sit;
-                    self.lid.to = 0.0;
-                    self.yaw.to = 0.0;
+                // a short nod: hearts are the answer to a kind word, and nobody has said one
+                self.pose = Pose::Sit;
+                self.lid.to = 0.0;
+                self.yaw.to = 0.0;
+                if self.beat == 0 {
+                    self.beat = 1;
+                    self.squash_v -= 2.2;
+                    self.sounds.push(Sound::Done);
                 }
             }
             Act::Error => {

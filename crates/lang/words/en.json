@@ -319,6 +319,10 @@
   "it",
   "that"
  ],
+ "pilot.calls_off_kindly": [
+  "please",
+  "thanks"
+ ],
  "pilot.calls_off_not_alone": [
   "it",
   "that"
@@ -539,17 +543,6 @@
   "please",
   "now",
   "just"
- ],
- "pilot.glad": [
-  "awesome",
-  "amazing",
-  "excellent",
-  "perfect",
-  "super",
-  "brilliant",
-  "wonderful",
-  "very useful",
-  "so useful"
  ],
  "pilot.not_glad": [
   "not",

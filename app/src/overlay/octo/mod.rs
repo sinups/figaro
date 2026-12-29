@@ -275,7 +275,7 @@ impl Stroke {
             self.far += d.abs();
         }
         self.turns.retain(|t| now.saturating_duration_since(*t) < Duration::from_millis(1500));
-        if self.turns.len() >= 3 {
+        if self.turns.len() >= 5 {
             self.until = Some(now + Duration::from_millis(1100));
         }
         self.until.is_some_and(|t| now < t)
@@ -345,8 +345,9 @@ impl Play {
         };
         let act = if goal.is_some() && act == Act::Think { Act::Aim } else { act };
         let (s, size) = (n.screen, self.size);
-        // only when it has nothing in its arms
-        let free = goal.is_none() && called && matches!(act, Act::Rest | Act::Think | Act::Wait | Act::Pause | Act::Halt | Act::Tell | Act::Done);
+        // only when it has nothing in its arms; when the work is done the person's pointer goes
+        // off to the next thing, and that is no stroking
+        let free = goal.is_none() && called && matches!(act, Act::Rest | Act::Think | Act::Wait | Act::Pause | Act::Halt | Act::Tell);
         if !free {
             // at work the pointer moves by the agent's hand, not the person's
             self.stroke = Stroke { x: n.pointer.0, ..Stroke::default() };
@@ -885,7 +886,7 @@ mod tests {
             p.next(at(step(Act::Think)));
             p.stroke.until.is_some()
         };
-        assert!(glad(Act::Think) && !glad(Act::Drag));
+        assert!(glad(Act::Think) && !glad(Act::Drag) && !glad(Act::Done));
     }
 
     #[test]

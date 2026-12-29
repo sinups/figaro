@@ -988,6 +988,8 @@ fn watch_said() {
 pub(crate) fn calls_off(said: &str) -> bool {
     let said = said.to_lowercase();
     let words: Vec<&str> = said.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+    // “enough, thanks” is said as kindly as it is meant
+    let words: Vec<&str> = words.into_iter().filter(|w| !lang::words("pilot.calls_off_kindly").contains(w)).collect();
     (1..=2).contains(&words.len()) && words.iter().all(|w| lang::words("pilot.calls_off").contains(w)) && !(words.len() == 1 && lang::words("pilot.calls_off_not_alone").contains(&words[0]))
 }
 
@@ -1006,7 +1008,7 @@ pub(crate) fn praise(said: &str) -> Kind {
     let said = said.to_lowercase().replace('’', "'").replace('ё', "е");
     let split = |s: &str| s.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(String::from).collect::<Vec<_>>();
     let list = |key| lang::words(key).iter().map(|p| split(&p.replace('ё', "е"))).collect::<Vec<_>>();
-    let (praise, glad, with) = (list("pilot.praise"), list("pilot.glad"), list("pilot.praise_with"));
+    let (praise, with) = (list("pilot.praise"), list("pilot.praise_with"));
     let companion = |w: &String| with.iter().any(|c| c.as_slice() == std::slice::from_ref(w));
     let starts = |w: &[String], all: &[Vec<String>]| all.iter().filter(|p| w.starts_with(p)).map(Vec::len).max();
     let words = split(&said);
@@ -1028,7 +1030,7 @@ pub(crate) fn praise(said: &str) -> Kind {
     // where a part of the phrase begins with it: “write thank you” is not said to Figaro
     let also = said.split(['.', ',', '!', '?', ';', ':', '\n']).any(|part| {
         let w = split(part);
-        (0..w.len()).take_while(|k| *k == 0 || companion(&w[k - 1])).any(|k| starts(&w[k..], &praise).or(starts(&w[k..], &glad)).is_some())
+        (0..w.len()).take_while(|k| *k == 0 || companion(&w[k - 1])).any(|k| starts(&w[k..], &praise).is_some())
     });
     if also { Kind::Also } else { Kind::No }
 }
@@ -6390,16 +6392,19 @@ mod tests {
         assert!(!asked_to_send(&added("Напиши Анне письмо и отправь", "нет, не отправляй")), "the last word counts");
         assert!(asked_to_send(&added("Напиши Анне письмо и отправь", "на английском")), "not about the sending");
         assert!(calls_off("Стоп!") && calls_off("Всё, хватит") && calls_off("stop it"));
+        assert!(calls_off("Достаточно.") && calls_off("Спасибо, достаточно.") && calls_off("Стоп, пожалуйста") && calls_off("Stop, please"));
+        assert!(!calls_off("Спасибо") && !calls_off("Всё, спасибо") && !calls_off("достаточно открыть одну"));
         // every language of the program has its own
         assert!(calls_off("Basta ya") && calls_off("Arrête !") && calls_off("Ça suffit") && calls_off("Oprește-te") && calls_off("Destul."));
         assert!(!calls_off("ya") && !calls_off("para Ana") && !calls_off("arrête la musique"));
         for only in ["Молодец!", "Ты молодец, Фигаро", "Спасибо большое", "Спасибо, что помог.", "Спасибо за помощь", "Хорошо, что помог", "Thank you so much", "Thanks for your help!", "Good job, Figaro.", "Muchas gracias", "Gracias por la ayuda", "Merci beaucoup !", "Je t’aime", "Mulțumesc mult", "M-ai ajutat"] {
             assert_eq!(praise(only), Kind::Only, "{only}");
         }
-        for also in ["Да, это мой, спасибо. Полезно очень.", "Спасибо, что помог с кадастром.", "Спасибо, закрой окно", "Отлично, теперь закрой", "Perfect, now close it"] {
+        for also in ["Да, это мой, спасибо. Полезно очень.", "Спасибо, что помог с кадастром.", "Спасибо, закрой окно", "Thanks, now close it"] {
             assert_eq!(praise(also), Kind::Also, "{also}");
         }
-        for no in ["не молодец", "Спасибо, но это не то", "напиши Ивану спасибо", "write thank you", "ты", "Хорошо", "Да", ""] {
+        // “good, now the next one” is how people go on, not a thank-you
+        for no in ["Отлично, теперь закрой", "Perfect, now close it", "не молодец", "Спасибо, но это не то", "напиши Ивану спасибо", "write thank you", "ты", "Хорошо", "Да", ""] {
             assert_eq!(praise(no), Kind::No, "{no}");
         }
         assert!(!calls_off("всё") && !calls_off("не останавливайся") && !calls_off("стоп, лучше в Заметках"));

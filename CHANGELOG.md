@@ -30,6 +30,8 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 
 - After Esc the next task no longer stops at its first click, with “you clicked or pressed a key” when nobody did.
 - “Done” is seen at the end of every task that went well, also when Figaro thought for a while after the last step.
+- The octopus shows hearts only when you thank or praise it. At the end of a task it just nods.
+- “Enough” said in Russian, and “enough, thanks” or “stop, please” in every language, stop the task at once.
 - Figaro no longer says “the reply is written, shall I send it?” when the text did not go into the field: it puts that right first, then asks.
 - After your “no” Figaro just says what it did not do. It no longer calls that a failure and does not offer to go on.
 - After you had answered a confirmation with Esc, Figaro took its next question as answered “no” and did not wait for you. Now it waits.

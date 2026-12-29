@@ -160,13 +160,6 @@
  "pilot.not_yet": [
   "nu"
  ],
- "pilot.glad": [
-  "super",
-  "perfect",
-  "excelent",
-  "minunat",
-  "grozav"
- ],
  "pilot.not_glad": [
   "nu",
   "dar",
@@ -226,6 +219,10 @@
   "ajunge",
   "destul",
   "te"
+ ],
+ "pilot.calls_off_kindly": [
+  "mulțumesc",
+  "multumesc"
  ],
  "pilot.calls_off_not_alone": [
   "te"
