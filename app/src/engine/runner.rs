@@ -549,7 +549,8 @@ impl Engine {
                 },
                 _ => STILL_MS,
             };
-            let still = prev.is_some() && now.saturating_sub(moved) >= still_for * 1000;
+            // up to the last frame, not to now: with frames that come late nobody has seen that it is still
+            let still = prev.as_ref().is_some_and(|p| p.meta.captured_us.saturating_sub(moved) >= still_for * 1000);
             if still || now.saturating_sub(t0) >= ms * 1000 {
                 break;
             }

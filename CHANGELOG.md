@@ -29,6 +29,7 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 
 ### Fixed
 
+- On a busy or slow computer Figaro no longer takes a page that is still moving for one that has stopped.
 - After Esc the next task no longer stops at its first click, with “you clicked or pressed a key” when nobody did.
 - “Done” is seen at the end of every task that went well, also when Figaro thought for a while after the last step.
 - The octopus shows hearts only when you thank or praise it. At the end of a task it just nods.
