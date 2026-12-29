@@ -2,9 +2,9 @@
 
 What a person notices in each version. Every pull request that changes something for the person adds its line under “Unreleased”, and the same line in Russian at the same place in [CHANGELOG.ru.md](CHANGELOG.ru.md); `scripts/changelog.sh` does the rest.
 
-## Unreleased
+## 0.4.36 - 2026-12-29
 
-Figaro asks only about what is really done, and on Windows its questions can be read to the end.
+Figaro shows you things right on the screen, asks before every risky step, and stops at once when you press Esc.
 
 ### New
 

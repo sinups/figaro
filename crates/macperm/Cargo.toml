@@ -1,6 +1,6 @@
 [package]
 name = "figaro-macperm"
-version = "0.4.35"
+version = "0.4.36"
 edition = "2021"
 license = "Apache-2.0"
 description = "Figaro's macOS permissions: whether they are granted, and the system prompts."
@@ -12,7 +12,7 @@ readme = false
 name = "macperm"
 
 [dependencies]
-lang = { package = "figaro-lang", version = "0.4.35", path = "../lang" }
+lang = { package = "figaro-lang", version = "0.4.36", path = "../lang" }
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 block2 = "0.6"

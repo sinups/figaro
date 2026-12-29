@@ -1,7 +1,7 @@
 [package]
 name = "figaro-lang"
 # the same version as the program: the four crates go to crates.io together
-version = "0.4.35"
+version = "0.4.36"
 edition = "2021"
 license = "Apache-2.0"
 description = "Figaro's languages: which one it speaks to the person (English, Russian, Spanish, French or Romanian), its translations and the words it listens for."

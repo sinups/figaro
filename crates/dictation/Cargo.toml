@@ -1,6 +1,6 @@
 [package]
 name = "figaro-dictation"
-version = "0.4.35"
+version = "0.4.36"
 edition = "2021"
 license = "Apache-2.0"
 description = "Figaro's dictation on macOS: a key, recording, recognition on this Mac and text insertion. There is no window here."
@@ -12,7 +12,7 @@ readme = "README.md"
 name = "dictation"
 
 [dependencies]
-lang = { package = "figaro-lang", version = "0.4.35", path = "../lang" }
+lang = { package = "figaro-lang", version = "0.4.36", path = "../lang" }
 flate2 = "1"
 sha2 = "0.10"
 unicode-segmentation = "1.13"
@@ -20,7 +20,7 @@ ureq = "3.5.2"
 
 # all but the Whisper models and the words is for the Mac
 [target.'cfg(target_os = "macos")'.dependencies]
-macperm = { package = "figaro-macperm", version = "0.4.35", path = "../macperm" }
+macperm = { package = "figaro-macperm", version = "0.4.36", path = "../macperm" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 cpal = "0.18"
