@@ -46,6 +46,13 @@ pub(super) struct Listening {
     refused: bool,
 }
 
+impl Listening {
+    /// The person is speaking now; at a pause the early text comes by itself.
+    pub fn speaks(&self, rate: u32) -> bool {
+        self.pauses.speech_end().is_some() && self.pauses.paused(rate as usize * EARLY_PAUSE_MS as usize / 1000).is_none()
+    }
+}
+
 /// The early text the recognition thread keeps until the key is let go.
 pub(super) struct Heard {
     session: u64,
@@ -68,6 +75,11 @@ impl Heard {
 /// Recognizes the sound of an early job, without correcting it. Nothing if it was stopped, failed or heard nothing:
 /// then the whole recording is recognized after the key is let go.
 pub(super) fn hear(recognizer: &mut Recognizer, job: &Job, number: u64) -> Option<Heard> {
+    said(recognizer, job).map(|(plan, text)| Heard { session: job.session, number, plan, text })
+}
+
+/// The words of a recording that still goes on, and what recognized them.
+pub(super) fn said(recognizer: &mut Recognizer, job: &Job) -> Option<(Plan, String)> {
     let wanted = || !job.ticket.is_cancelled();
     let plan = engine::plan(&job.settings).ok().filter(Plan::on_device)?;
     if !wanted() {
@@ -75,7 +87,7 @@ pub(super) fn hear(recognizer: &mut Recognizer, job: &Job, number: u64) -> Optio
     }
     let said = recognize(recognizer, &plan, &audio::to_engine_rate(&job.samples, job.rate), job.ticket.flag()).ok()?;
     let text = text::speech_only(&said);
-    (wanted() && !text.trim().is_empty()).then_some(Heard { session: job.session, number, plan, text })
+    (wanted() && !text.trim().is_empty()).then_some((plan, text))
 }
 
 /// Live typing recognizes what is said on its own and takes the recognition thread often: then there is no early text.
@@ -107,6 +119,10 @@ impl Controller {
         let long = mic.recorded_s() > EARLY_LONGEST_S;
         if done_for_it || long || listening.refused || self.early_busy.load(Ordering::SeqCst) {
             return;
+        }
+        // the text of the pause is shown too, and must not wait for the one asked for a moment before
+        if let Some(shown) = self.shown.take() {
+            shown.cancel();
         }
         // asked once per pause and only here: finding the engine asks the system about languages and models
         if !engine::plan(&self.settings).is_ok_and(|p| p.on_device()) {

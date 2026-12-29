@@ -1,10 +1,11 @@
 //! The overlay window on Windows: a layered, click-through, top-most tool window
 //! that never takes the focus. Screen capture leaves it out, unless the person films
 //! Figaro at work; the engine's frames never have it (`desktop::unfilmed`). It follows
-//! the pointer, like on macOS. The label pill is not drawn here yet: only the drop.
+//! the pointer, like on macOS. The words are in a
+//! window of their own, beside the drop or the octopus.
 
 use super::draw::{self, Look, Scene};
-use super::{flight, octo, Visual};
+use super::{flight, octo, words, Visual};
 use crate::activity::Activity;
 use crate::desktop::unfilmed;
 use crate::engine::prefs::{CursorLook, EnginePrefs};
@@ -159,6 +160,12 @@ struct Overlay {
     engine: bool,
     /// Recorders have it.
     filmed: bool,
+    /// The words beside it, and what they were last.
+    said: Layered,
+    text: Option<(String, bool, u32, u8)>,
+    size: (usize, usize),
+    /// The person wants to read what the octopus does.
+    tells: bool,
 }
 
 /// The system pointer, in pixels of the desktop.
@@ -174,14 +181,48 @@ impl Overlay {
         let window = Layered::new(false)?;
         // SAFETY: no arguments and no pointers.
         let scale = (unsafe { GetDpiForSystem() } as f32 / 96.0).max(1.0);
-        Ok(Overlay { window, drawn: None, scale, octopus: false, figure: None, broken: 0, engine, filmed: false })
+        Ok(Overlay { window, drawn: None, scale, octopus: false, figure: None, broken: 0, engine, filmed: false, said: Layered::new(false)?, text: None, size: (0, 0), tells: true })
+    }
+
+    /// The words under the pointer at `at`, or beside the octopus there; None: there are none.
+    fn say(&mut self, label: Option<String>, v: &Visual, at: POINT, bubble: bool) {
+        let Some(label) = label else {
+            self.said.hide();
+            self.text = None;
+            return;
+        };
+        let scale = super::pet_win::screen_at((at.x, at.y)).map_or(self.scale, |s| s.k as f32);
+        let now = (label, bubble, super::dot_color(v.look) ^ scale.to_bits(), (v.opacity * 255.0) as u8);
+        let picture = if self.text.as_ref() == Some(&now) { None } else { words::pill(&now.0, (!bubble).then(|| super::dot_color(v.look)), scale) };
+        if let Some((w, h, _)) = &picture {
+            self.size = (*w, *h);
+        }
+        let (w, h) = (self.size.0 as i32, self.size.1 as i32);
+        let far = |points: f32| (points * scale) as i32;
+        // under what is pointed at; the octopus is taller than the drop
+        let mut to = POINT { x: at.x + if bubble { -w / 2 } else { far(14.0) }, y: at.y + far(if bubble { 34.0 } else { 26.0 }) };
+        if let Some(s) = super::pet_win::screen_at((at.x, at.y)) {
+            let px = |v: f64| (v * s.k) as i32;
+            let (left, right, low) = (px(s.area.x), px(s.area.x + s.area.w), px(s.area.y + s.area.h));
+            to.x = to.x.min(right - w - 4).max(left + 4);
+            if to.y + h > low {
+                to.y = at.y - h - far(if bubble { 72.0 } else { 26.0 });
+            }
+        }
+        self.said.put(to, picture, now.3);
+        self.said.show();
+        self.text = Some(now);
     }
 
     fn hide(&mut self) {
         self.window.hide();
+        self.said.hide();
+        self.text = None;
         self.drawn = None;
         if let Some(f) = &mut self.figure {
             f.hide();
+        } else if self.octopus && flight::soon() {
+            self.make_figure();
         }
         flight::set_place(self.octopus.then(|| pointer()).map(|p| (p.x as f64, p.y as f64)));
     }
@@ -195,6 +236,8 @@ impl Overlay {
         self.octopus = prefs.cursor == CursorLook::Octopus && self.broken < 3;
         self.filmed = prefs.recorded && (self.engine || unfilmed::sure());
         self.window.film(self.filmed);
+        self.said.film(self.filmed);
+        self.tells = prefs.cursor_words;
         if let Some(f) = &mut self.figure {
             f.film(self.filmed);
         }
@@ -210,38 +253,57 @@ impl Overlay {
         flight::set_swift(self.octopus);
     }
 
+    fn make_figure(&mut self) {
+        let prefs = EnginePrefs::load();
+        self.figure = octo::win::Figure::new(self.filmed, self.size(&prefs));
+        match &mut self.figure {
+            Some(f) => f.set(prefs.color(), prefs.cursor_sounds),
+            None => self.no_figure(),
+        }
+    }
+
+    /// It cannot be drawn: the usual cursor comes out instead.
+    fn no_figure(&mut self) {
+        self.figure = None;
+        self.octopus = false;
+        self.broken += 1;
+        flight::set_place(None);
+        flight::set_swift(false);
+    }
+
     /// The octopus in place of the drop; false: it is not chosen, or cannot be drawn.
-    fn figure(&mut self, step: Option<octo::Step>, opacity: f32) -> bool {
+    fn figure(&mut self, step: Option<octo::Step>, v: &Visual) -> bool {
         let (true, Some(step)) = (self.octopus, step) else { return false };
         if self.figure.as_ref().map_or(!step.called, |f| f.gone(&step)) {
             self.hide();
+            if step.says && !step.called && v.label.is_some() {
+                // the other one is at work: here are only the words the person says to it
+                self.say(v.label.clone(), v, pointer(), false);
+            }
             return true;
         }
         if self.figure.is_none() {
-            let prefs = EnginePrefs::load();
-            self.figure = octo::win::Figure::new(self.filmed, self.size(&prefs));
-            if let Some(f) = &mut self.figure {
-                f.set(prefs.color(), prefs.cursor_sounds);
+            self.make_figure();
+            if self.figure.is_none() {
+                return false;
             }
         }
         let p = pointer();
-        let Some(at) = self.figure.as_mut().and_then(|f| f.show(step, opacity, (p.x as f64, p.y as f64))) else {
-            self.figure = None;
-            self.octopus = false;
-            self.broken += 1;
-            flight::set_place(None);
-            flight::set_swift(false);
+        let Some(at) = self.figure.as_mut().and_then(|f| f.show(step, v.opacity, (p.x as f64, p.y as f64))) else {
+            self.no_figure();
             return false;
         };
         flight::set_place(Some(at));
         self.window.hide();
         self.drawn = None;
+        let label = octo::words(&step, v, self.tells, false).filter(|_| step.called);
+        self.say(label, v, POINT { x: at.0 as i32, y: at.1 as i32 }, true);
         true
     }
 
     fn show(&mut self, s: &Shown) {
         let v = &s.visual;
-        if self.figure(s.step, v.opacity) {
+        if self.figure(s.step, v) {
             return;
         }
         let cur = pointer();
@@ -262,6 +324,7 @@ impl Overlay {
         };
         self.window.put(at, picture, 255);
         self.window.show();
+        self.say(v.label.clone(), v, cur, false);
     }
 }
 
@@ -280,6 +343,7 @@ pub fn run(act: Arc<Mutex<Activity>>) -> ! {
     run_with(true, move || {
         let mut a = act.lock().unwrap();
         a.tick();
+        flight::set_soon(a.in_control());
         let visual = super::visual(&a).filter(|_| !yields.now(&a))?;
         Some(Shown { visual, click_age: a.last_click.map(|t| t.elapsed().as_secs_f32()), step: Some(octo::Step::of(&a)) })
     })

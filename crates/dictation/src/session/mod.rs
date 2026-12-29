@@ -74,6 +74,8 @@ pub struct Status {
     pub test: bool,
     pub test_text: String,
     pub last_text: String,
+    /// What is recognized of the running recording by now (`show_while_speaking`); the final text may differ.
+    pub so_far: String,
     /// The key tap is working.
     pub hotkey_active: bool,
     pub microphone: String,
@@ -99,6 +101,8 @@ enum Command {
     Cancel,
     Done(Box<Done>),
     Fly(Box<Flight>),
+    /// What was said by now in the recording with this number.
+    SoFar(u64, String),
     Warn(String),
     Quit,
 }

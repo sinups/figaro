@@ -642,6 +642,26 @@ mod tests {
     use std::time::Instant;
 
     #[test]
+    fn an_esc_before_the_pointer_glides_is_an_old_one() {
+        use crate::engine::probes::Actuator;
+        let map = super::PictureMap { pic_w: 100.0, pic_h: 100.0, origin: (0.0, 0.0), size_pts: (100.0, 100.0) };
+        let settings = super::ExecSettings { preset: crate::motion::SpeedPreset::Balanced, text_event_ms: 0.0, pause_on_user_input: true, dry_run: true };
+        // the clock of the watch starts with the first look at it
+        crate::desktop::watch::escape_since(Instant::now());
+        let mut hands = super::Executor::new(map, settings, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), Instant::now());
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(3));
+        tick();
+        crate::desktop::watch::record_escape(false);
+        assert!(crate::desktop::watch::escape_since(hands.since), "pressed between two tasks");
+        tick();
+        hands.glide((50.0, 50.0)).unwrap();
+        assert!(!crate::desktop::watch::escape_since(hands.since), "it does not stop the next one");
+        tick();
+        crate::desktop::watch::record_escape(false);
+        assert!(crate::desktop::watch::escape_since(hands.since), "pressed on the way it does");
+    }
+
+    #[test]
     fn visible_typing_takes_half_a_second_at_most() {
         // two pauses a letter: counted once, a long text took two seconds instead of one
         let whole = |n: usize| super::visible_pause_ms(n) * 2.0 * n as f64;

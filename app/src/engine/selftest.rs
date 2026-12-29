@@ -524,6 +524,30 @@ pub fn run(out_dir: Option<PathBuf>) -> Report {
         format!("1={}; executed {}", status_of(&rs, 1), started));
     w.lock().unwrap().reset();
 
+    // 20b. A click into another app's floating panel leaves the keys in the field: nothing is
+    // typed there. After a click into the field itself it is.
+    if cfg!(target_os = "macos") {
+        {
+            let mut w = w.lock().unwrap();
+            w.focused = true;
+            w.behind = Some((Rect::new(600.0, 250.0, 780.0, 380.0), "com.example.panel".into()));
+        }
+        let run = |at: &str, input: &str, eng: &mut Engine| {
+            let mut click = ready(1, None, at);
+            click.allow_no_effect = true;
+            eng.feed(vec![Inbound::Start { scenario: "s28b-panel".into(), ignore: vec![] }, Inbound::Ready(click), Inbound::Ready(ready(2, None, input))]);
+            let rs = results(&take(&outs));
+            (status_of(&rs, 1), status_of(&rs, 2), reason_of(&rs, 2), w.lock().unwrap().text.clone())
+        };
+        let field = format!("click {},{}", super::world::FIELD.x0 + 20.0, super::world::FIELD.y0 + 10.0);
+        let (panel, key, into) = (run("click 650,300", "text hello", &mut eng), run("click 650,300", "key o", &mut eng), run(&field, "text hello", &mut eng));
+        ok(&mut rep, "28b keys that did not follow the click → nothing typed",
+            panel.0 == "Succeeded" && panel.1 == "Failed/no_effect" && panel.2 == "text_not_entered" && panel.3.is_empty()
+                && key.1 == "Failed/no_effect" && key.3.is_empty() && into.1 == "Succeeded" && into.3 == "hello",
+            format!("panel {:?}; a key {:?}; the field {:?}", panel, key, into));
+        w.lock().unwrap().reset();
+    }
+
     // 21. Keys and named buttons are judged by Accessibility, not pixels: a change
     // near the field (a page loading, a window animating) does not void typing
     // while the same app is in front; another app in front does.

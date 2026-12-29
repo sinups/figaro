@@ -1,5 +1,5 @@
 //! The dictation thread: takes commands and the key, watches the time and publishes the state.
-use super::cancel::Tickets;
+use super::cancel::{Ticket, Tickets};
 use super::early::Listening;
 use super::quiet::Quiet;
 use super::recording::Capture;
@@ -40,6 +40,10 @@ pub(super) struct Controller {
     /// The previous recognition while speaking is not finished yet.
     pub partial_busy: Arc<AtomicBool>,
     pub partial_at: Instant,
+    /// The recognition asked for only to show the words.
+    pub shown: Option<Ticket>,
+    /// How long the last one took, in milliseconds.
+    pub shown_took: Arc<AtomicU64>,
     /// An early recognition is in the recognition thread's queue or running.
     pub early_busy: Arc<AtomicBool>,
     /// The number of the last early recognition, to tell its text from older ones.
@@ -89,11 +93,13 @@ impl Controller {
         let revision = Arc::new(AtomicU64::new(0));
         let partial_busy = Arc::new(AtomicBool::new(false));
         let early_busy = Arc::new(AtomicBool::new(false));
+        let shown_took = Arc::new(AtomicU64::new(0));
         let worker = Worker {
             results: commands.clone(),
             revision: revision.clone(),
             partial_busy: partial_busy.clone(),
             early_busy: early_busy.clone(),
+            shown_took: shown_took.clone(),
             tickets: tickets.clone(),
         };
         let (jobs, worker) = worker.spawn();
@@ -122,6 +128,8 @@ impl Controller {
             tail: None,
             partial_busy,
             partial_at: Instant::now(),
+            shown: None,
+            shown_took,
             early_busy,
             early_numbers: 0,
             listening: None,
@@ -223,6 +231,7 @@ impl Controller {
             Command::Cancel => self.cancel_all(),
             Command::Done(done) => self.done(*done),
             Command::Fly(flight) => self.status.flight = Some(Arc::new(*flight)),
+            Command::SoFar(session, text) => self.so_far(session, text),
             Command::Warn(why) => self.warn(why),
             Command::Quit => {}
         }
@@ -427,6 +436,7 @@ impl Controller {
         }
         self.send_partial();
         self.listen_for_pauses();
+        self.send_shown();
         if self.silence_at.is_some_and(|at| Instant::now() >= at) {
             self.silence_at = None;
             if self.capture.is_some() {
@@ -468,6 +478,7 @@ impl Controller {
                     || shared.warnings != self.status.warnings
                     || shared.hotkey_active != self.status.hotkey_active
                     || shared.finished != self.status.finished
+                    || shared.so_far != self.status.so_far
                     || shared.flight.as_ref().map(|f| f.number) != self.status.flight.as_ref().map(|f| f.number)
                     || shared.locked != self.status.locked;
                 shared.clone_from(&self.status);

@@ -11,6 +11,9 @@ pub const RETURN: u16 = 36;
 pub fn keycode(name: &str) -> Option<u16> {
     let n = name.to_ascii_lowercase();
     let code = match n.as_str() {
+        // a Mac's keyboard says "delete" on the key that erases backwards; on Windows it is a key
+        // of its own, which deletes the selected files
+        "delete" if cfg!(windows) => 117,
         "a" => 0, "s" => 1, "d" => 2, "f" => 3, "h" => 4, "g" => 5, "z" => 6, "x" => 7, "c" => 8, "v" => 9,
         "b" => 11, "q" => 12, "w" => 13, "e" => 14, "r" => 15, "y" => 16, "t" => 17,
         "1" => 18, "2" => 19, "3" => 20, "4" => 21, "6" => 22, "5" => 23, "equal" | "=" => 24, "9" => 25,
@@ -64,3 +67,14 @@ pub fn symbolic_hotkey(name: &str) -> Option<&'static [&'static str]> {
     })
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delete_is_the_key_with_that_name_on_this_system() {
+        assert_eq!(keycode("backspace"), Some(51));
+        assert_eq!(keycode("delete"), Some(if cfg!(windows) { 117 } else { 51 }));
+    }
+}

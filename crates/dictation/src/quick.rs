@@ -262,6 +262,16 @@ fn start() -> Result<Running, String> {
     Ok(Running { child, input, answers, unwanted: 0 })
 }
 
+/// Words are shown while the person speaks in recordings of these lengths, in seconds: a longer one is not recognized
+/// over and over again.
+pub const SHOWN_S: std::ops::RangeInclusive<f32> = 0.7..=30.0;
+
+/// How often the shown words are renewed, in milliseconds, or as much more seldom as the engine is slower: it is busy
+/// with them for a fifth of the time at most.
+pub fn shown_interval_ms(last_took: u64) -> u64 {
+    (last_took * 5).clamp(300, 5_000)
+}
+
 /// Why there is no text.
 #[derive(Debug, PartialEq)]
 pub enum Stopped {

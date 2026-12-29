@@ -78,6 +78,13 @@ fn flag(e: &UIElement, p: UIProperty) -> bool {
     v.ok().and_then(|v| TryInto::<bool>::try_into(v).ok()).unwrap_or(false)
 }
 
+/// A page's field of several lines. UI Automation calls it a field like any other; only what
+/// the browser passes on from the page tells them apart.
+fn several_lines(e: &UIElement) -> bool {
+    let told = e.get_property_value(UIProperty::AriaProperties).ok().and_then(|v| TryInto::<String>::try_into(v).ok());
+    told.is_some_and(|t| t.split(';').any(|p| p.trim() == "multiline=true"))
+}
+
 /// Patterns that do what a click on the control does.
 const PRESS_PATTERNS: [UIProperty; 4] =
     [UIProperty::IsInvokePatternAvailable, UIProperty::IsTogglePatternAvailable, UIProperty::IsSelectionItemPatternAvailable, UIProperty::IsExpandCollapsePatternAvailable];
@@ -85,6 +92,19 @@ const PRESS_PATTERNS: [UIProperty; 4] =
 /// Does a pattern of it act like a click?
 fn actionable(e: &UIElement) -> bool {
     PRESS_PATTERNS.iter().any(|p| flag(e, *p))
+}
+
+/// A row of a list or a tree that can be both selected and opened, such as a file in a folder:
+/// opening it through a pattern is what a double click does there, and in other lists what one
+/// click does. Only a real click does the right thing in both.
+fn selects_and_opens(kind: i32, invoke: bool, select: bool) -> bool {
+    // ListItem, TreeItem, DataItem
+    matches!(kind, 50007 | 50024 | 50029) && invoke && select
+}
+
+/// Can a pattern press it exactly as a click would?
+fn presses(e: &UIElement) -> bool {
+    actionable(e) && !selects_and_opens(type_id(e), flag(e, UIProperty::IsInvokePatternAvailable), flag(e, UIProperty::IsSelectionItemPatternAvailable))
 }
 
 /// A group, pane or custom element with nothing of its own: no name, no value,
@@ -393,6 +413,7 @@ impl AxProbe for WinAx {
         let focused = self.ui()?.get_focused_element().ok();
         if let Some(f) = focused {
             s.focused_role = role_of(&f).to_string();
+            s.several_lines = in_web(&f) && several_lines(&f);
             s.focused_title = f.get_name().unwrap_or_default();
             s.focused_frame = rect(&f);
             s.secure_field = f.is_password().unwrap_or(false);
@@ -598,7 +619,8 @@ pub fn set_at(pt: (f64, f64), to: To) -> Result<Option<String>, String> {
                 return choose(&ui.create_true_condition().map_err(e)?, &c, &t).map(Some);
             }
             let Some(p) = p.filter(|_| typed_into) else { return Ok(None) };
-            may_fill(role_of(&c), &p.get_value().unwrap_or_default(), &t)?;
+            let lines = t.contains('\n') && in_web(&c) && several_lines(&c);
+            may_fill(if lines { "AXTextArea" } else { role_of(&c) }, &p.get_value().unwrap_or_default(), &t)?;
             // a file dialog shows a name set this way and saves under the one it had before
             if in_web(&c) || class_of(crate::desktop::front_window() as isize) == "#32770" {
                 return Ok(None);
@@ -898,6 +920,9 @@ unsafe impl Send for Press {}
 
 impl Press {
     fn of(el: &UIElement) -> Option<Press> {
+        if !presses(el) {
+            return None;
+        }
         use uiautomation::patterns::{UIExpandCollapsePattern, UIInvokePattern, UISelectionItemPattern, UITogglePattern};
         use uiautomation::types::ExpandCollapseState;
         if let Ok(p) = el.get_pattern::<UIInvokePattern>() {
@@ -1010,7 +1035,7 @@ fn hit_of(ui: &UIAutomation, el: &UIElement) -> AxHit {
         title: title_of(el),
         frame: rect(el),
         enabled: el.is_enabled().unwrap_or(true),
-        pressable: actionable(el),
+        pressable: presses(el),
         in_web: in_web(el),
         bundle: el.get_process_id().ok().and_then(crate::desktop::process_exe).unwrap_or_default(),
         around,
@@ -1157,6 +1182,14 @@ impl OcrProbe for WinOcr {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_file_in_a_folder_gets_a_real_click() {
+        use super::selects_and_opens;
+        assert!(selects_and_opens(50007, true, true), "a file in a folder: a pattern would open it");
+        assert!(!selects_and_opens(50007, false, true), "a row that is only selected");
+        assert!(!selects_and_opens(50000, true, true), "a button");
+    }
+
     /// Each picture is read in a thread of its own; once the last of them had ended, Windows
     /// unloaded what the next one still pointed at, and the program fell.
     /// `FIGARO_OCR_PNG=frame.png` reads a real picture, which takes longer.

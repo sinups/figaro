@@ -4,7 +4,7 @@
 //! drawn small, one pixel for a dot, and the dots hang on springs over it.
 use super::super::look::med;
 use crate::logo;
-use crate::overlay::{dots::Dots, face};
+use crate::overlay::face;
 use crate::tr;
 use eframe::egui::{self, pos2, vec2, Color32, ColorImage, Mesh, Pos2, Rect, TextureHandle, TextureOptions, Ui};
 use resvg::tiny_skia::{Color, FillRule, LineCap, Mask, Paint, Path, PathBuilder, Pixmap, Rect as Box4, Stroke, Transform};
@@ -471,7 +471,7 @@ impl Show {
         self.look += (far - self.look) * 0.2;
 
         // the face goes first and again after each turn; a new picture opens from the middle
-        let mut pose = if self.calm { face::STILL } else { face::pose(m.t, Dots::Ready, 0.0, None) };
+        let mut pose = if self.calm { face::STILL } else { face::pose(m.t) };
         pose.look = (self.look.x, self.look.y);
         if self.turns > 0 && m.t < 1.4 {
             (pose.open, pose.big) = ([0.42; 2], 1.15);

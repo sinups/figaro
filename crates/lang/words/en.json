@@ -79,7 +79,7 @@
  ],
  "instant.keys": {
   "alt": "alt",
-  "backspace": "delete",
+  "backspace": "backspace",
   "cmd": "cmd",
   "command": "cmd",
   "control": "ctrl",

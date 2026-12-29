@@ -162,6 +162,28 @@ impl Files {
         }
     }
 
+    /// A folder as the person sees it in Finder or Explorer: “Downloads › PDF”. Outside their
+    /// home folder it is the whole path: there a name alone would not say which one it is.
+    fn seen(&self, p: &Path) -> String {
+        let Ok(inside) = p.strip_prefix(&self.home) else { return trf!("“{}”", p.display()) };
+        let mut names: Vec<String> = inside.iter().map(|n| n.to_string_lossy().into_owned()).collect();
+        let Some(first) = names.first_mut() else { return tr!("your home folder").into() };
+        let known = match first.as_str() {
+            "Desktop" => tr!("Desktop"),
+            "Documents" => tr!("Documents"),
+            "Downloads" => tr!("Downloads"),
+            "Pictures" => tr!("Pictures"),
+            "Music" => tr!("Music"),
+            "Movies" => tr!("Movies"),
+            "Videos" => tr!("Videos"),
+            _ => "",
+        };
+        if !known.is_empty() {
+            *first = known.into();
+        }
+        trf!("“{}”", names.join(" › "))
+    }
+
     /// Did the person name this folder or one it lies in? `yes`: folders they agreed to.
     fn named(&self, folder: &Path, said: &[String], yes: &[PathBuf]) -> bool {
         if yes.iter().any(|y| folder.starts_with(y)) {
@@ -385,7 +407,7 @@ impl Files {
                     None => trash.push((up(from), vec![name(from)])),
                 },
                 Change::Move { from, to } if name(from) != name(to) => {
-                    let place = if up(from) == up(to) { String::new() } else { trf!(" in {}", self.short(&up(to))) };
+                    let place = if up(from) == up(to) { String::new() } else { trf!(" in {}", self.seen(&up(to))) };
                     lines.push(trf!("rename “{}” to “{}”{}", name(from), name(to), place));
                 }
                 Change::Move { from, to } => match moves.iter_mut().find(|m| m.0 == (up(from), up(to))) {
@@ -396,16 +418,16 @@ impl Files {
         }
         let mut said: Vec<String> = Vec::new();
         for (from, n) in &trash {
-            said.push(trf!("{} to the Trash from {}: {}", n.len(), self.short(from), some(n, 3 * NAMED)));
+            said.push(trf!("{} to the Trash from {}: {}", n.len(), self.seen(from), some(n, 3 * NAMED)));
         }
         for ((from, to), n) in &moves {
             let fresh = if new.contains(to) { tr!(" (new)") } else { "" };
-            said.push(trf!("{} from {} to {}{}: {}", n.len(), self.short(from), self.short(to), fresh, some(n, NAMED)));
+            said.push(trf!("{} from {} to {}{}: {}", n.len(), self.seen(from), self.seen(to), fresh, some(n, NAMED)));
         }
         said.extend(lines);
         for at in list.iter().filter_map(|c| if let Change::Folder { at } = c { Some(at) } else { None }) {
             if !list.iter().any(|c| matches!(c, Change::Move { to, .. } if to.starts_with(at))) {
-                said.push(trf!("new folder {}", self.short(at)));
+                said.push(trf!("new folder {}", self.seen(at)));
             }
         }
         let more = said.len().saturating_sub(LINES);
@@ -966,9 +988,14 @@ mod tests {
         let list = f.plan(&[json!({"move": "*.pdf", "in": "~/Downloads", "to": "~/Downloads/PDF"}), json!({"trash": "x.dmg", "in": "~/Downloads"}), json!({"move": "y.txt", "in": "~/Downloads", "as": "z.txt"}), json!({"folder": "~/Downloads/Empty"})], &said("Downloads"), &[]).unwrap();
         let (head, lines) = lang::with(false, || f.words(&list));
         assert!(head.contains('8'), "{head}");
-        for w in ["6 from ~/Downloads to ~/Downloads/PDF (new)", "and 2 more", "1 to the Trash from ~/Downloads: “x.dmg”", "rename “y.txt” to “z.txt”", "new folder ~/Downloads/Empty"] {
+        for w in ["6 from “Downloads” to “Downloads › PDF” (new)", "and 2 more", "1 to the Trash from “Downloads”: “x.dmg”", "rename “y.txt” to “z.txt”", "new folder “Downloads › Empty”"] {
             assert!(lines.contains(w), "{w} in {lines}");
         }
+        assert!(!lines.contains("~/"), "{lines}");
+        // the folder's name as the system shows it to this person; another disk by its whole path
+        assert_eq!(lang::with(true, || f.seen(&f.home.join("Downloads/PDF"))), "«Загрузки › PDF»");
+        assert_eq!(lang::with(false, || f.seen(&f.home)), "your home folder");
+        assert!(lang::with(false, || f.seen(Path::new("/Volumes/Disk/Downloads"))).contains("Volumes"));
     }
 
     #[test]

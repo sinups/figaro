@@ -72,6 +72,8 @@ pub struct Settings {
     pub flying_words: bool,
     /// Type the words while the person is still speaking; at the end the text is corrected if needed.
     pub type_while_speaking: bool,
+    /// The words appear in `Status::so_far` while the person is still speaking.
+    pub show_while_speaking: bool,
     pub mute_other_audio: bool,
     /// Whether the introduction at the first start has been completed.
     pub onboarded: bool,
@@ -103,6 +105,7 @@ impl Default for Settings {
             copy_only: false,
             flying_words: true,
             type_while_speaking: false,
+            show_while_speaking: false,
             mute_other_audio: false,
             onboarded: false,
             hand_over: false,

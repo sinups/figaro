@@ -438,6 +438,10 @@ impl Activity {
             "task" => {
                 self.leaves = None;
                 self.tasks = self.tasks.saturating_sub(1);
+                if self.tasks == 0 && self.stopped.is_none() && v["well"] == true {
+                    // “Done” is news now: after the last step the model looked and thought on
+                    (self.phase, self.phase_since) = (Phase::Done, Instant::now());
+                }
                 // a task that ended without a run (no steps) leaves nothing to think about
                 if self.tasks == 0 && matches!(self.phase, Phase::Looking | Phase::Thinking) {
                     self.set_phase(Phase::Idle);
@@ -812,6 +816,31 @@ mod tests {
         a.connected(false);
         a.connected(true);
         assert!(!a.in_control());
+    }
+
+    #[test]
+    fn done_is_told_when_the_task_is_over() {
+        let over = |looks: bool, end: &str| {
+            let mut a = Activity::default();
+            a.connected(true);
+            let mut go = |l: &str| a.apply(&serde_json::from_str(l).unwrap());
+            go(r#"{"type":"task","on":true}"#);
+            go(r#"{"type":"request","cmd":"run","token":1}"#);
+            go(r#"{"type":"result","step":1,"command":"key a","status":"succeeded","metrics":{}}"#);
+            go(r#"{"type":"request_done","cmd":"run","token":1}"#);
+            if looks {
+                go(r#"{"type":"request","cmd":"observe","token":2}"#);
+                go(r#"{"type":"request_done","cmd":"observe","token":2}"#);
+            }
+            // the model thinks about the result for a while
+            a.phase_since = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
+            a.apply(&serde_json::from_str(end).unwrap());
+            (a.phase, a.phase_since.elapsed() < Duration::from_secs(1))
+        };
+        for looks in [false, true] {
+            assert_eq!(over(looks, r#"{"type":"task","on":false,"well":true}"#), (Phase::Done, true));
+            assert_ne!(over(looks, r#"{"type":"task","on":false,"well":false}"#), (Phase::Done, true));
+        }
     }
 
     #[test]

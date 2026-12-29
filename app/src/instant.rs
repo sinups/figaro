@@ -178,6 +178,8 @@ mod tests {
         assert_eq!(step("следующая вкладка").as_deref(), Some("key ctrl+tab"));
         assert_eq!(step("Нажми command shift T").as_deref(), Some("key cmd+shift+t"));
         assert_eq!(step("press escape").as_deref(), Some("key escape"));
+        // not "delete", which on Windows deletes the selected files
+        assert_eq!(step("press backspace").as_deref(), Some("key backspace"));
         // more than a command: the planner's
         assert_eq!(step("прокрути вниз и открой первую ссылку"), None);
         assert_eq!(step("нажми сохранить"), None);

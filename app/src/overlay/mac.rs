@@ -13,7 +13,7 @@ use crate::tr;
 use super::draw::{self, Look, Scene};
 use super::hand::{self, Wish};
 use super::pet::{self, Pet};
-use super::{face, flight, octo};
+use super::{flight, octo, tells};
 use super::menubar::{MenuBar, State};
 use super::dots::{self, Dots};
 use super::{Answer, Visual};
@@ -51,8 +51,6 @@ const PILL_X: f64 = 38.0;
 const PILL_Y: f64 = 94.0;
 const PILL_H: f64 = 26.0;
 const TAIL: f64 = 6.0;
-/// It thinks this long, in seconds, before it says so.
-const LONG_THOUGHT: f32 = 4.0;
 /// An octopus nobody has seen for so long is made anew the next time: that takes 0.03 s.
 const REST: Duration = Duration::from_secs(20);
 /// Above ordinary, floating and full-screen windows, like a cursor.
@@ -197,19 +195,6 @@ pub(super) fn dots_picture(look: Dots, f: &dots::Frame, dark: bool, words: Optio
     })?;
     image.setTemplate(look.color(dark).is_none());
     Some(image)
-}
-
-/// The dots of the panel's plate as a picture.
-pub(super) fn face_picture(all: &[face::Dot]) -> Option<Retained<NSImage>> {
-    let (w, h) = (face::SIZE.0 as f64, face::SIZE.1 as f64);
-    picture(NSSize::new(w, h), |ctx| {
-        for d in all {
-            let [r, g, b] = d.color.map(|v| v as f64 / 255.0);
-            ctx.set_rgb_fill_color(r, g, b, 1.0);
-            let (x, y, r) = (d.at.0 as f64, h - d.at.1 as f64, d.r as f64);
-            ctx.fill_ellipse_in_rect(CGRect::new(&CGPoint::new(x - r, y - r), &CGSize::new(2.0 * r, 2.0 * r)));
-        }
-    })
 }
 
 /// Words drawn once, to be put beside the dots many times a second.
@@ -404,6 +389,7 @@ impl Overlay {
             let _: () = msg_send![l, setBorderWidth: 1.0 as CGFloat];
             let _: () = msg_send![l, setCornerRadius: (PILL_H / 2.0) as CGFloat];
         }
+        pill.setHidden(true);
         root.addSubview(&pill);
 
         let dot = NSView::initWithFrame(NSView::alloc(mtm), NSRect::new(NSPoint::new(11.0, (PILL_H - 7.0) / 2.0), NSSize::new(7.0, 7.0)));
@@ -453,9 +439,11 @@ impl Overlay {
         if let Some(f) = &mut self.figure {
             f.hide();
             // the graphics card keeps more than a hundred megabytes ready for whoever draws
-            if self.unseen.get_or_insert_with(Instant::now).elapsed() > REST {
+            if self.unseen.get_or_insert_with(Instant::now).elapsed() > REST && !flight::soon() {
                 self.drop_figure();
             }
+        } else if self.octopus && flight::soon() {
+            self.make_figure(self.window.mtm());
         }
         if self.shown {
             self.window.orderOut(None);
@@ -492,23 +480,34 @@ impl Overlay {
         }
     }
 
+    /// False: this Mac cannot draw it.
+    fn make_figure(&mut self, mtm: MainThreadMarker) -> bool {
+        let level = self.level;
+        self.figure = octo::mac::Figure::new(mtm, self.size, |size| overlay_window(mtm, size, level));
+        let Some(figure) = &mut self.figure else {
+            (self.octopus, self.broken) = (false, true);
+            flight::set_swift(false);
+            return false;
+        };
+        let prefs = EnginePrefs::load();
+        figure.set(prefs.color(), prefs.cursor_sounds);
+        true
+    }
+
     /// The octopus in place of the drop; false: it is not chosen, or cannot be drawn.
     fn figure(&mut self, mtm: MainThreadMarker, step: Option<octo::Step>, v: &Visual) -> bool {
         let (true, Some(step)) = (self.octopus, step) else { return false };
         if self.figure.as_ref().map_or(!step.called, |f| f.gone(&step)) {
-            self.hide();
+            if step.says && !step.called && v.label.is_some() {
+                // the other one is at work: here are only the words the person says to it
+                self.only_words(v);
+            } else {
+                self.hide();
+            }
             return true;
         }
-        if self.figure.is_none() {
-            let level = self.level;
-            self.figure = octo::mac::Figure::new(mtm, self.size, |size| overlay_window(mtm, size, level));
-            let Some(figure) = &mut self.figure else {
-                (self.octopus, self.broken) = (false, true);
-                flight::set_swift(false);
-                return false;
-            };
-            let prefs = EnginePrefs::load();
-            figure.set(prefs.color(), prefs.cursor_sounds);
+        if self.figure.is_none() && !self.make_figure(mtm) {
+            return false;
         }
         if !self.canvas.isHidden() {
             self.frame.show(None, 0.0);
@@ -525,21 +524,21 @@ impl Overlay {
         let Some(figure) = &self.figure else { return false };
         if let Some(p) = figure.place() {
             use octo::sim::Act;
-            let asks = step.says || matches!(step.act, Act::Wait | Act::Error);
-            // its own dots say that it thinks; words only when that is long
-            let does = v.doing || step.act == Act::Done || step.act == Act::Think && v.phase_t > LONG_THOUGHT;
             self.glad = (step.act == Act::Praise).then(|| self.glad.unwrap_or_else(Instant::now));
             let toots = self.glad.is_some_and(|t| t.elapsed().as_secs_f32() < octo::sim::TOOTS);
-            let label = if step.act == Act::Praise {
-                // over an open note one bubble is enough
-                step.says.then(|| if toots { tr!("TOOT-TOOT!") } else { tr!("Glad to help!") }.to_string())
-            } else { v.label.clone().filter(|_| asks || self.words && does) };
+            let label = octo::words(&step, v, self.words, toots);
             let words = step.called && label.is_some();
             if words {
                 self.loud = toots;
                 self.say(&Visual { label, ..v.clone() }, true);
                 let drags = step.act == Act::Drag;
-                self.stand_beside(p, if drags { Some(pointer()) } else { step.at }, matches!(step.act, Act::Think | Act::Work(_)), drags);
+                if step.says && tells::BUBBLE.load(Ordering::Relaxed) {
+                    // its place is taken by what it asks or tells
+                    self.beside = None;
+                    self.stand_at_pointer();
+                } else {
+                    self.stand_beside(p, if drags { Some(pointer()) } else { step.at }, matches!(step.act, Act::Think | Act::Work(_)), drags);
+                }
             } else {
                 self.beside = None;
             }
@@ -556,6 +555,30 @@ impl Overlay {
             }
         }
         true
+    }
+
+    /// What the person says while the octopus of the engine is at work elsewhere.
+    fn only_words(&mut self, v: &Visual) {
+        if let Some(f) = &mut self.figure {
+            f.hide();
+        }
+        self.frame.show(None, 0.0);
+        self.dots.setHidden(true);
+        self.canvas.setHidden(true);
+        self.beside = None;
+        self.say(v, true);
+        self.stand_at_pointer();
+        if !self.shown {
+            self.window.orderFrontRegardless();
+            self.shown = true;
+        }
+    }
+
+    fn stand_at_pointer(&self) {
+        let (x, y) = pointer();
+        self.pill.setAlphaValue(1.0);
+        self.tail.setAlphaValue(0.0);
+        self.window.setFrameOrigin(NSPoint::new(x - draw::CURSOR.0 as f64, crate::desktop::main_bounds().3 - y - (WIN_H - draw::CURSOR.1 as f64)));
     }
 
     /// Says where the octopus sits, for the one of the other process.
@@ -623,6 +646,7 @@ impl Overlay {
             return;
         }
         (self.bubble, self.text) = (bubble, None);
+        self.pill.setHidden(true);
         self.dot.setHidden(bubble);
         self.tail.setHidden(!bubble);
         if let Some(l) = self.pill.layer() {
@@ -654,7 +678,7 @@ impl Overlay {
                     if let Some(l) = self.pill.layer() {
                         l.setCornerRadius(tall / 2.0);
                     }
-                    self.label.setStringValue(&NSString::from_str(&short(t, if bubble { 34 } else { 48 })));
+                    self.label.setStringValue(&NSString::from_str(&short(t, 48)));
                     self.label.sizeToFit();
                     let w = self.label.frame().size.width;
                     self.pill.setFrameSize(NSSize::new(w + if bubble { 2.0 * side } else { 36.0 }, tall));
@@ -733,6 +757,28 @@ impl Overlay {
     fn set_picture(&self, scene: Scene, scale: f32) {
         set_image(&self.canvas, draw::render(scene, scale), scale);
     }
+}
+
+/// For the pictures: what is at the pointer with `words` beside it.
+pub fn pointer_sample(mtm: MainThreadMarker, look: Look, words: Option<String>, octopus: bool) -> Retained<NSView> {
+    let mut ov = Overlay::new(mtm, 0);
+    let root = ov.window.contentView().expect("content view");
+    let v = Visual { look, phase_t: 0.5, label: words, doing: false, opacity: 1.0 };
+    ov.say(&v, octopus);
+    ov.tail.setHidden(true);
+    let (side, at, picture) = if octopus {
+        let dots = match look { Look::Listening => Dots::Listening, Look::Thinking => Dots::Thinking, Look::Error => Dots::Problem, _ => Dots::Ready };
+        (octo::Small::SIDE, 0.0, octo::Small::still(dots, 2.0))
+    } else {
+        (draw::W as f64, WIN_H - draw::H as f64, Some(draw::render(Scene { look, phase_t: 0.5, click_age: None, opacity: 1.0, arrow: false }, 2.0)))
+    };
+    if let Some(image) = picture.and_then(|p| square(p, side)) {
+        let place = objc2_app_kit::NSImageView::imageViewWithImage(&image, mtm);
+        place.setFrame(NSRect::new(NSPoint::new(0.0, if octopus { WIN_H - side } else { at }), NSSize::new(side, side)));
+        root.addSubview(&place);
+    }
+    ov.window.setContentView(None);
+    root
 }
 
 fn rgba_image((w, h, px): Picture) -> CGImage {
@@ -862,6 +908,8 @@ static STOP_PRESSED: AtomicBool = AtomicBool::new(false);
 static ANSWERED: AtomicU8 = AtomicU8::new(0);
 /// Return in the line to type in, or its button; the loop below takes the words.
 static SEND_TYPED: AtomicBool = AtomicBool::new(false);
+/// The microphone of a question was pressed: the recording begins, or ends.
+static TALK_ANSWER: AtomicBool = AtomicBool::new(false);
 /// Return and Esc answer the question now (`--confirm-demo` tells it).
 static KEYS_TAKEN: AtomicBool = AtomicBool::new(false);
 const YES: u8 = 1;
@@ -947,6 +995,11 @@ define_class!(
         #[unsafe(method(sendTyped:))]
         fn send_typed(&self, _sender: Option<&AnyObject>) {
             SEND_TYPED.store(true, Ordering::Relaxed);
+        }
+
+        #[unsafe(method(talkAnswer:))]
+        fn talk_answer(&self, _sender: Option<&AnyObject>) {
+            TALK_ANSWER.store(true, Ordering::Relaxed);
         }
 
         /// Esc at a question is the pilot's to see.
@@ -1240,6 +1293,7 @@ fn drop_of(act: Arc<Mutex<Activity>>, mine: impl Fn() -> bool) -> impl FnMut(f32
         }
         let mut a = act.lock().unwrap();
         a.tick();
+        flight::set_soon(a.in_control());
         let click_age = a.last_click.map(|t| t.elapsed().as_secs_f32());
         // the way out is said where the person looks
         let esc = a.in_control() && !a.waits && a.leaves.is_none();
@@ -1371,6 +1425,9 @@ fn run_all(level: isize, mut bar: Option<Box<dyn FnMut() -> State>>, mut control
             if STOP_PRESSED.swap(false, Ordering::Relaxed) {
                 (control.stop)();
             }
+            if let (true, Some(mic)) = (TALK_ANSWER.swap(false, Ordering::Relaxed), &control.mic) {
+                mic(!icon.as_ref().is_some_and(|i| i.hears()));
+            }
             if SEND_TYPED.swap(false, Ordering::Relaxed) {
                 if let Some(text) = icon.as_mut().and_then(|i| i.typed()) {
                     if let Some(a) = front.take().filter(|_| app.isActive()) {
@@ -1489,6 +1546,7 @@ fn run_all(level: isize, mut bar: Option<Box<dyn FnMut() -> State>>, mut control
                         i.close_note();
                     }
                     p.covered(i.speaks());
+                    tells::BUBBLE.store(i.speaks(), Ordering::Relaxed);
                 }
                 {
                     if i.has_buttons() {
@@ -1526,6 +1584,7 @@ fn run_all(level: isize, mut bar: Option<Box<dyn FnMut() -> State>>, mut control
                         }
                     }
                     Some(Wish::Forget) => (control.forget)(),
+                    Some(Wish::Stop) => (control.stop)(),
                     None => {}
                 }
             }
@@ -1534,9 +1593,6 @@ fn run_all(level: isize, mut bar: Option<Box<dyn FnMut() -> State>>, mut control
             }
             let mut shown = next(ov.scale());
             // the voice is shown in one place: in the face if it is there, else here
-            if let Some(p) = pet.as_mut().filter(|_| hand::HERE.load(Ordering::Relaxed)) {
-                p.told(shown.take().and_then(|f| f.visual.label.map(|l| (f.visual.look == Look::Error, l))));
-            }
             if ov.octopus && bar.is_some() {
                 let open = to_tell.as_ref().map(|(n, _)| n).or(icon.as_ref().and_then(|i| i.told()));
                 let work = hand::work();
@@ -1545,7 +1601,8 @@ fn run_all(level: isize, mut bar: Option<Box<dyn FnMut() -> State>>, mut control
                 let step = teller.step(open, talks, &work).filter(|_| free);
                 let still = |step| Shown { visual: Visual { look: Look::Idle, phase_t: 0.0, label: None, doing: false, opacity: 1.0 }, click_age: None, dots: None, at: None, frame: None, step: Some(step) };
                 shown = match (shown, step) {
-                    (Some(f), Some(s)) => f.step.map(|h| still(octo::Teller::hears(s, h))),
+                    // the same one hears, and says what it hears
+                    (Some(f), Some(s)) => f.step.map(|h| Shown { visual: f.visual, ..still(octo::Teller::hears(s, h)) }),
                     (None, Some(s)) => Some(still(s)),
                     // it fades, unless the one at work has taken its place
                     (None, None) if !work.busy && ov.figure.as_ref().is_some_and(|f| f.seat().is_some()) => last.map(|s| still(octo::Step { called: false, ..s })),

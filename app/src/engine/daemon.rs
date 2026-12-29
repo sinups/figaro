@@ -486,6 +486,7 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 ctx.speech.begin_task();
             }
             let _ = out.write_all(line(&serde_json::json!({"type":"task","on":true})).as_bytes());
+            let mut well = false;
             for l in reader.lines().map_while(Result::ok) {
                 // a question to the person: their mouse and keys are theirs for now
                 let v = serde_json::from_str::<serde_json::Value>(&l).unwrap_or_default();
@@ -508,7 +509,10 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                     // work without the mouse and the keys: only to be shown, nobody waits for it
                     Some("does") => ctx.watchers.send(&serde_json::json!({"type":"does","act":v.get("act"),"text":v.get("text")})),
                     // the task is over; its connection may not say so on Windows
-                    Some("off") => break,
+                    Some("off") => {
+                        well = v["well"] == true;
+                        break;
+                    }
                     _ => {}
                 }
                 ctx.touch();
@@ -519,7 +523,7 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
             {
                 let mut tasks = ctx.tasks.lock().unwrap();
                 tasks.retain(|(i, _)| *i != id);
-                ctx.watchers.send(&serde_json::json!({"type":"task","on":false}));
+                ctx.watchers.send(&serde_json::json!({"type":"task","on":false,"well":well}));
             }
             ctx.guard.lock().unwrap().end_task();
             let _ = ctx.tx.lock().unwrap().send(Inbound::Release);
