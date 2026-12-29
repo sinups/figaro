@@ -493,7 +493,7 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 match v.get("hands").and_then(|h| h.as_str()) {
                     Some("free") => {
                         let mut g = ctx.guard.lock().unwrap();
-                        if v.get("yes_no").and_then(|y| y.as_bool()).unwrap_or(false) { g.ask() } else { g.hands_free(true) }
+                        g.hands_free(true);
                         drop(g);
                         // the agent's cursor waits on what the question is about
                         ctx.watchers.send(&serde_json::json!({"type":"asking","on":true,"frame":v.get("frame")}));

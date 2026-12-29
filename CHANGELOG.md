@@ -16,7 +16,8 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 - Words at the pointer, answers and the button “Go on” are now on Windows too.
 - While Figaro works, your command stays in sight beside a button that stops it. When Figaro's cursor is the octopus, the field steps aside and the octopus comes out at your pointer; Esc or the word “stop” stops it then.
 - Questions look the same on Mac and Windows: the buttons “Yes” and “No”, and a line with a microphone to answer in.
-- Enter says “yes” to a question and goes on with a stopped task, Esc says “no”, as on a Mac. (Windows)
+- Enter says “yes” to a question and goes on with a stopped task, as on a Mac. (Windows)
+- Esc stops the whole task at a question too. Before, it only said “no” to that one step, and Figaro went on another way. To refuse just the step, say “no” or click “No”.
 
 ### Better
 
@@ -34,7 +35,6 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 - “Enough” said in Russian, and “enough, thanks” or “stop, please” in every language, stop the task at once.
 - Figaro no longer says “the reply is written, shall I send it?” when the text did not go into the field: it puts that right first, then asks.
 - After your “no” Figaro just says what it did not do. It no longer calls that a failure and does not offer to go on.
-- After you had answered a confirmation with Esc, Figaro took its next question as answered “no” and did not wait for you. Now it waits.
 - When a click into a panel over the other windows did not move the caret there, Figaro no longer types into the program behind it: it stops and looks again. (Mac)
 - A text of several lines goes into a page's field in one step. (Windows)
 - A click on a file in a folder now selects it instead of opening it. (Windows)

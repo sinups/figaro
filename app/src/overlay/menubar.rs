@@ -267,7 +267,7 @@ pub fn note_view(mtm: MainThreadMarker, n: &Note, reply: &NSTextField, target: &
         b
     };
     let buttons = if n.confirm {
-        Some((Some(button(tr!("No  Esc"), sel!(confirmNo:))), button(tr!("Yes  ↩"), sel!(confirmYes:))))
+        Some((Some(button(tr!("No"), sel!(confirmNo:))), button(tr!("Yes  ↩"), sel!(confirmYes:))))
     } else {
         n.go_on.then(|| (None, button(tr!("Go on  ↩"), sel!(goOn:)))).or_else(|| n.put_back.then(|| (None, button(tr!("Put back as it was"), sel!(putBack:)))))
     };
@@ -873,11 +873,11 @@ pub fn snapshot(args: &[String]) -> i32 {
     let stopped = tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”.");
     let done = tr!("Presentation made: 6 slides with pictures and a common style. The file is in Documents.");
     for (name, n, text) in [
-        ("question", &confirm, tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything.").to_string()),
+        ("question", &confirm, tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
         ("answer", &plain, tr!("Done: Calculator shows 1000.").to_string()),
         ("answer-long", &plain, [done; 6].join("\n")),
         ("stopped", &halt, stopped.to_string()),
-        ("files", &confirm, tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from “Downloads”: “Zoom.dmg”, “Figma.dmg”\n• 12 from “Downloads” to “Downloads › Documents” (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from “Downloads” to “Downloads › Pictures” (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything.").to_string()),
+        ("files", &confirm, tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from “Downloads”: “Zoom.dmg”, “Figma.dmg”\n• 12 from “Downloads” to “Downloads › Documents” (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from “Downloads” to “Downloads › Pictures” (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
         ("put-back", &back, tr!("Downloads are sorted: documents and pictures are in their folders.\nTo undo it, click below or say “put the files back”.").to_string()),
         ("ask", &asks, tr!("What should the letter to Anna be about?\nType the answer, or hold the key and say it. Esc cancels.").to_string()),
     ] {

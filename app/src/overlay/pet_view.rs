@@ -284,7 +284,7 @@ pub fn view(ui: &mut Ui<'_>, s: &Show, draft: &mut String) -> (Option<Press>, Ta
                 if yes {
                     press = Some(first);
                 }
-                if asks.choice == Choice::Confirm && choice(ui, (beside + wide + 8.0, row), (quiet, ink), shown, tr!("No  Esc")).1 {
+                if asks.choice == Choice::Confirm && choice(ui, (beside + wide + 8.0, row), (quiet, ink), shown, tr!("No")).1 {
                     press = Some(Press::No);
                 }
             }

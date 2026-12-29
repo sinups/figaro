@@ -43,15 +43,8 @@ pub struct Guard {
     planning: Option<Instant>,
     /// The task waits for the person's answer: their hands are free, Esc still counts.
     hands_free: bool,
-    /// The question is yes or no: the first Esc is the no, the next one stops.
-    asking: bool,
-    /// When that no came: the same press must not be taken for the second one.
-    declined: Option<Instant>,
     stopped: Option<(Why, Instant)>,
 }
-
-/// One press of Esc may be seen twice this close together.
-const SAME_PRESS: Duration = Duration::from_millis(120);
 
 /// The person's input since the last poll.
 #[derive(Clone, Copy, Default)]
@@ -80,13 +73,6 @@ impl Guard {
 
     pub fn hands_free(&mut self, yes: bool) {
         self.hands_free = yes;
-        self.asking = false;
-    }
-
-    /// A question that Esc answers with no.
-    pub fn ask(&mut self) {
-        self.hands_free = true;
-        self.asking = true;
     }
 
     /// May an `observe` or a `run` start? The reason when it may not.
@@ -127,13 +113,6 @@ impl Guard {
             return None;
         }
         let why = if i.esc {
-            if std::mem::take(&mut self.asking) {
-                self.declined = Some(now);
-                return None;
-            }
-            if self.declined.is_some_and(|t| now.duration_since(t) < SAME_PRESS) {
-                return None;
-            }
             Why::Esc
         } else if touch_too && self.tasks > 0 && !self.hands_free && i.touched {
             Why::UserInput
@@ -237,17 +216,6 @@ mod tests {
         g.hands_free(true);
         assert_eq!(g.poll(KEY, true, t), None);
         assert_eq!(g.poll(ESC, true, t), Some(Why::Esc));
-    }
-
-    #[test]
-    fn esc_answers_no_and_twice_stops() {
-        let (mut g, t) = (Guard::default(), Instant::now());
-        g.begin_task();
-        g.ask();
-        assert_eq!(g.poll(ESC, true, t), None);
-        assert_eq!(g.poll(ESC, true, t + SAME_PRESS / 2), None, "the same press");
-        g.hands_free(false);
-        assert_eq!(g.poll(ESC, true, t + SAME_PRESS * 2), Some(Why::Esc));
     }
 
     #[test]

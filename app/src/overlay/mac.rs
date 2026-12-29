@@ -1143,7 +1143,7 @@ pub fn confirm_demo(by_program: bool, stopped: bool) -> ! {
     let t0 = Instant::now();
     let mut told = false;
     let about = Rect::new(600.0, 300.0, 720.0, 332.0);
-    let note = super::Note { n: 1, text: tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything.").into(), question: true, confirm: true, go_on: false, put_back: false, trouble: false, about: Some(about) };
+    let note = super::Note { n: 1, text: tr!("Confirm: press “Send”?\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").into(), question: true, confirm: true, go_on: false, put_back: false, trouble: false, about: Some(about) };
     let note = match stopped {
         true => super::Note { text: tr!("Stopped: you clicked or pressed a key.\nTo go on from here, click below or say “go on”.").into(), question: false, confirm: false, go_on: true, about: None, ..note },
         false => note,

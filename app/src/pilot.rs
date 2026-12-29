@@ -668,7 +668,7 @@ pub fn note() -> Option<crate::overlay::Note> {
 fn note_of(v: &Value) -> Option<(String, bool)> {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     match s("type").as_str() {
-        "confirm" => Some((trf!("{}\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc twice stops everything.", s("question")), true)),
+        "confirm" => Some((trf!("{}\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.", s("question")), true)),
         "ask" => Some((trf!("{}\nType the answer, or hold the key and say it. Esc cancels.", s("question")), true)),
         "task_done" if s("kind") == "answer" || v["told"] == true || v["declined"] == true && v["files_changed"] != true => Some((s("summary"), false)),
         "task_done" if v["files_changed"] == true && v["left"] != true => Some((trf!("{}\nTo undo it, click below or say “put the files back”.", s("summary")), false)),
@@ -834,9 +834,6 @@ impl Drop for OwnEsc {
 fn persons_esc(looks: u32, ours: bool) -> bool {
     looks == if ours { HELD_ESC } else { 1 }
 }
-/// A "yes" or "no" is awaited: the first Esc is the "no", the next one stops the task.
-static ASKING: AtomicBool = AtomicBool::new(false);
-static DECLINED: AtomicBool = AtomicBool::new(false);
 /// Any question is open: what is said now answers it.
 static HEARING: AtomicBool = AtomicBool::new(false);
 /// `--speak`: questions are asked aloud too.
@@ -1067,7 +1064,7 @@ impl Held {
 
     /// The hands are free, and the agent's cursor waits on what is asked about.
     fn ask(&mut self, about: Option<crate::engine::Rect>) {
-        self.tell(json!({"hands": "free", "yes_no": true, "frame": about}));
+        self.tell(json!({"hands": "free", "frame": about}));
     }
 
     fn hands(&mut self, free: bool) {
@@ -1150,13 +1147,10 @@ fn watch_esc() {
                     ours = OWN_ESC.load(Ordering::SeqCst) > 0;
                 }
                 if persons_esc(looks, ours) && BUSY.load(Ordering::SeqCst) && !stopped() {
-                    if ASKING.swap(false, Ordering::SeqCst) {
-                        DECLINED.store(true, Ordering::SeqCst);
-                    } else {
-                        halt("esc");
-                        // the engine stops the step under way; nothing to wait for
-                        let _ = daemon::request("stop", false);
-                    }
+                    // also at a question: “no” is a word and a button, Esc always stops
+                    halt("esc");
+                    // the engine stops the step under way; nothing to wait for
+                    let _ = daemon::request("stop", false);
                 }
             }
         });
@@ -6152,14 +6146,7 @@ fn confirm_with(why: &str, about: Option<crate::engine::Rect>, list: Option<(&st
     // the question shows at the pointer and in the menu bar; aloud when asked to
     let asked = Instant::now();
     ask_aloud(&question);
-    DECLINED.store(false, Ordering::SeqCst);
-    ASKING.store(true, Ordering::SeqCst);
     let answer = hear_answer(asked, wait, true);
-    ASKING.store(false, Ordering::SeqCst);
-    if DECLINED.load(Ordering::SeqCst) {
-        // the engine sees the same press a moment later: it must still know of the question
-        std::thread::sleep(Duration::from_millis(120));
-    }
     // a click came before the question was read out
     crate::voice::hush();
     let yes = is_yes(&answer);
@@ -6176,21 +6163,12 @@ fn hear_answer(asked: Instant, wait: Duration, person_only: bool) -> String {
     answer
 }
 
-/// Esc is the "no" to a confirmation only: it stays noted until the next one, and a plain
-/// question asked in between waits for the person's words.
-fn declined(confirmation: bool) -> bool {
-    confirmation && DECLINED.load(Ordering::SeqCst)
-}
-
 fn answer_said(asked: Instant, wait: Duration, person_only: bool) -> String {
     // only a phrase said after the question is an answer: an older one is a stale command
     loop {
         let left = wait.saturating_sub(asked.elapsed());
         if left.is_zero() || stopped() {
             return String::new();
-        }
-        if declined(person_only) {
-            return tr!("no").into();
         }
         // in short waits, so Esc ends the question at once
         match crate::ear::next_heard(left.min(Duration::from_millis(100))) {
@@ -7190,15 +7168,6 @@ mod tests {
         assert!(!asks_findings("Open Notes and write a shopping list"));
         assert!(prompt(false, "Test the Save button", "", "", "").contains("\"finding\""));
         assert!(!prompt(false, "Open Notes", "", "", "").contains("\"finding\""));
-    }
-
-    #[test]
-    fn esc_at_a_confirmation_does_not_answer_the_next_question() {
-        DECLINED.store(true, Ordering::SeqCst);
-        assert!(declined(true), "Esc is the no to the confirmation");
-        assert!(!declined(false), "“Which one should I rename?” is not answered by an old Esc");
-        DECLINED.store(false, Ordering::SeqCst);
-        assert!(!declined(true));
     }
 
     #[test]
