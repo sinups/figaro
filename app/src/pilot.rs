@@ -669,6 +669,7 @@ fn note_of(v: &Value) -> Option<(String, bool)> {
     let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
     match s("type").as_str() {
         "confirm" => Some((trf!("{}\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.", s("question")), true)),
+        "ask" if v["by_hand"] == true => Some((trf!("{}\nWhen you have done it, say or type “done”. Esc cancels.", s("question")), true)),
         "ask" => Some((trf!("{}\nType the answer, or hold the key and say it. Esc cancels.", s("question")), true)),
         "task_done" if s("kind") == "answer" || v["told"] == true || v["declined"] == true && v["files_changed"] != true => Some((s("summary"), false)),
         "task_done" if v["files_changed"] == true && v["left"] != true => Some((trf!("{}\nTo undo it, click below or say “put the files back”.", s("summary")), false)),
@@ -6270,9 +6271,10 @@ fn ask_person(question: &str) -> String {
 /// Waits until the person has signed in: they say so (their words), or the page they were
 /// asked to do it on has given way to another (empty). None: nothing in time, or a stop.
 fn wait_for_sign_in(what: &str, frame: &Value) -> Option<String> {
-    emit(json!({"type": "ask", "question": what}));
+    // most pages give way by themselves; one with another button to press waits for the word
+    emit(json!({"type": "ask", "question": what, "by_hand": true}));
     let asked = Instant::now();
-    ask_aloud(what);
+    ask_aloud(&trf!("{} When you have done it, say “done”.", what));
     let mut moved = 0;
     let came = loop {
         let turn = Instant::now();
@@ -6557,6 +6559,8 @@ mod tests {
     #[test]
     fn the_person_reads_questions_answers_and_failures() {
         assert!(note_of(&json!({"type":"ask","question":"Whom?"})).unwrap().1);
+        let (by_hand, asks) = note_of(&json!({"type":"ask","question":"Type your password","by_hand":true})).unwrap();
+        assert!(asks && by_hand.contains("“done”"), "{by_hand}");
         assert_eq!(note_of(&json!({"type":"task_done","kind":"answer","ok":true,"summary":"Yes"})), Some(("Yes".into(), false)));
         assert!(note_of(&json!({"type":"task_done","kind":"command","ok":false,"summary":"A password is needed"})).is_some());
         assert!(note_of(&json!({"type":"task_done","kind":"command","ok":false,"summary":"Stopped."})).is_none());

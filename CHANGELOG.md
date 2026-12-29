@@ -9,7 +9,7 @@ Figaro asks only about what is really done, and on Windows its questions can be 
 ### New
 
 - Figaro can show you things by drawing on the screen: ask “where do I put the phone number?” or “circle the largest order”, and it circles the place, draws an arrow and writes a few words by hand next to it. It presses nothing, your clicks go through the drawing, and the drawing goes along when you scroll. Esc or “erase it” wipes it off.
-- When only you can do a step, a password, a code, a window of the system or a button that does not react to Figaro, it circles that place, says what to do there, waits, and goes on by itself.
+- When only you can do a step, a password, a code, a window of the system or a button that does not react to Figaro, it circles that place, says what to do there, waits, and goes on when the page changes or you say “done”.
 - The line to type in now comes out above, in the middle of the screen, and not at the pointer. It is short, light or dark as your system is, grows with the text and has one button: microphone, send or stop.
 - With the line on the screen a small field stays there, one word and a microphone wide. Click it, and the line opens; a cross puts it away until you call it again.
 - While Figaro listens there is a button that ends the recording, and a cross that throws the phrase away.

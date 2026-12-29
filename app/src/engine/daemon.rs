@@ -94,6 +94,8 @@ struct Ctx {
     hub: Arc<super::frames::FrameHub>,
     /// The frame a client was last shown: a drawing that names none is meant for it.
     looked: Mutex<Option<Arc<super::frames::FrameMeta>>>,
+    /// The fields and buttons of that frame, in its pixels.
+    fields: Mutex<Vec<[f64; 4]>>,
     next_token: AtomicU64,
     last_activity: AtomicU64,
     started: Instant,
@@ -265,6 +267,7 @@ pub fn serve(args: &[String]) -> i32 {
         watchers,
         busy: Mutex::new(()),
         looked: Mutex::default(),
+        fields: Mutex::default(),
         stop,
         hub,
         next_token: AtomicU64::new(1),
@@ -668,8 +671,9 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 if client_gone {
                     continue;
                 }
-                if let Outbound::Frame { frame_id, .. } = &o {
+                if let Outbound::Frame { frame_id, elements, .. } = &o {
                     *ctx.looked.lock().unwrap() = ctx.hub.meta(*frame_id);
+                    *ctx.fields.lock().unwrap() = elements.iter().filter(|e| FIELDS.contains(&e.role.as_str())).map(|e| e.box_px).collect();
                 }
                 if let Ok(s) = serde_json::to_string(&o) {
                     if out.write_all(format!("{}\n", s).as_bytes()).is_err() {
@@ -696,6 +700,9 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
     }
 }
 
+/// The controls no words of a drawing go into: there they would look like the control's own.
+const FIELDS: [&str; 6] = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton", "AXButton"];
+
 const STOPPED: &str = "The person stopped the work. Do not go on unless they ask.";
 
 /// Puts up the marks of a `draw` request, given in the pixels of its frame, in place of the
@@ -712,6 +719,7 @@ fn draw(req: &serde_json::Value, ctx: &Ctx) -> Result<bool, String> {
     }
     let hub = &ctx.hub;
     let looked = ctx.looked.lock().unwrap().clone();
+    let of = looked.as_ref().map(|m| m.id);
     let now = hub.fresh(hub.clock().now_us().saturating_sub(150_000), Duration::from_millis(500))?;
     let seen = match req["frame_id"].as_u64() {
         Some(id) => looked.filter(|m| m.id == id).or_else(|| hub.meta(id)).ok_or("that frame is too old: look again")?,
@@ -733,7 +741,10 @@ fn draw(req: &serde_json::Value, ctx: &Ctx) -> Result<bool, String> {
         return Err(MOVED.into());
     }
     let screen = now.meta.display_rect();
-    let busy = ink::Busy::new(&now.rgb, screen);
+    // a large text area is a page to write on, not a field
+    let fields = if of == Some(seen.id) { ctx.fields.lock().unwrap().clone() } else { Vec::new() };
+    let fields = fields.iter().map(|b| { let (a, z) = (point(b[0], b[1]), point(b[2], b[3])); super::Rect::new(a.0, a.1, z.0, z.1) }).filter(|r| r.height() < 90.0 * ink::unit()).collect();
+    let busy = ink::Busy::new(&now.rgb, screen).with_fields(fields);
     let layout = ink::lay(&marks, screen, &busy, ink::unit(), crate::tr!("Esc: wipe it off"));
     if layout.crowded {
         return Err("there is no room for so many words: fewer marks or shorter words".into());
@@ -1282,6 +1293,7 @@ mod tests {
             watchers: Watchers::default(),
             busy: Mutex::new(()),
             looked: Mutex::default(),
+            fields: Mutex::default(),
             stop,
             hub,
             next_token: AtomicU64::new(1),

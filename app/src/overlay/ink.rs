@@ -135,6 +135,8 @@ pub struct Busy {
     light: Vec<u32>,
     /// The frame's display in points.
     display: Rect,
+    /// Fields and buttons: an empty field looks like free room, but words in it seem to be its own.
+    fields: Vec<Rect>,
 }
 
 impl Busy {
@@ -158,7 +160,11 @@ impl Busy {
                 light[(y + 1) * (w + 1) + x + 1] = light[y * (w + 1) + x + 1] + lights;
             }
         }
-        Busy { w, h, sum, light, display }
+        Busy { w, h, sum, light, display, fields: Vec::new() }
+    }
+
+    pub fn with_fields(self, fields: Vec<Rect>) -> Busy {
+        Busy { fields, ..self }
     }
 
     /// How much of `r` has something in it, from 0 to 1.
@@ -211,7 +217,8 @@ fn place(size: P2, about: &Rect, gap: f64, screen: &Rect, busy: &Busy, taken: &[
                 let habit = if r.x0 >= about.x1 { 0.0 } else if r.y0 >= about.y1 { 0.12 } else { 0.25 };
                 // and level with it, or in line under it
                 let aside = if r.y1 > about.y0 && r.y0 < about.y1 { (r.center().1 - about.center().1).abs() } else { (r.x0 - about.x0).abs().min((r.center().0 - about.center().0).abs()) };
-                let cost = (far - gap) / 190.0 + busy.share(&grown(&r, 4.0)).min(0.2) * 40.0 + habit + aside / 300.0;
+                let inside = if busy.fields.iter().any(|f| f.intersects(&r)) { 4.0 } else { 0.0 };
+                let cost = (far - gap) / 190.0 + busy.share(&grown(&r, 4.0)).min(0.2) * 40.0 + inside + habit + aside / 300.0;
                 if best.as_ref().is_none_or(|(c, _)| cost < *c) {
                     best = Some((cost, r));
                 }
@@ -838,6 +845,21 @@ mod tests {
         assert!(!words[0].area.intersects(&words[1].area));
         assert!(l.pieces.iter().all(|p| p.area.x0 >= -10.0 && p.area.x1 <= 1010.0 && p.area.y1 <= 710.0));
         assert!(l.pieces.iter().filter(|p| !p.fixed).flat_map(|p| &p.strokes).all(|s| s.to <= 3.61));
+    }
+
+    #[test]
+    fn words_are_not_written_into_another_field() {
+        let display = Rect::new(0.0, 0.0, 1000.0, 700.0);
+        let img = image::RgbImage::from_pixel(1000, 700, image::Rgb([250; 3]));
+        let fields: Vec<Rect> = (0..5).map(|n| Rect::new(100.0, 100.0 + 88.0 * f64::from(n), 720.0, 144.0 + 88.0 * f64::from(n))).collect();
+        for m in [at(Kind::Circle, &[100.0, 188.0, 720.0, 232.0], "The number goes here"), at(Kind::Arrow, &[100.0, 188.0, 720.0, 232.0], "Here")] {
+            let of = |busy: Busy| lay(std::slice::from_ref(&m), display, &busy, 1.0, "").pieces.into_iter().find(|p| p.strokes.len() > 4).unwrap().area;
+            let words = of(Busy::new(&img, display).with_fields(fields.clone()));
+            assert!(!fields.iter().any(|f| f.intersects(&words)), "{:?} {:?}", m.kind, words);
+        }
+        // nowhere else to go: better in a field than not at all
+        let all = Busy::new(&img, display).with_fields(vec![display]);
+        assert!(!lay(&[at(Kind::Circle, &[100.0, 188.0, 720.0, 232.0], "Here")], display, &all, 1.0, "").crowded);
     }
 
     #[test]
