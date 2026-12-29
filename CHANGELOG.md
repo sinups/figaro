@@ -2,6 +2,12 @@
 
 What a person notices in each version. Every pull request that changes something for the person adds its line under “Unreleased”, and the same line in Russian at the same place in [CHANGELOG.ru.md](CHANGELOG.ru.md); `scripts/changelog.sh` does the rest.
 
+## Unreleased
+
+### New
+
+- Figaro can show you things by drawing on the screen: ask “where do I put the phone number?” or “circle the largest order”, and it circles the place, draws an arrow and writes a few words by hand next to it. It presses nothing, your clicks go through the drawing, and the drawing goes along when you scroll. Esc or “erase it” wipes it off.
+
 ## 0.4.35 - 2026-12-28
 
 On Windows you can now film Figaro at work and show it in a call.

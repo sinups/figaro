@@ -297,7 +297,7 @@ pub fn share(w: &NSWindow) {
 }
 
 /// Transparent, click-through, above everything, on every Space.
-fn overlay_window(mtm: MainThreadMarker, size: NSSize, level: isize) -> Retained<NSWindow> {
+pub(super) fn overlay_window(mtm: MainThreadMarker, size: NSSize, level: isize) -> Retained<NSWindow> {
     let window = unsafe {
         NSWindow::initWithContentRect_styleMask_backing_defer(
             NSWindow::alloc(mtm),
@@ -735,7 +735,7 @@ impl Overlay {
     }
 }
 
-fn rgba_image((w, h, px): Picture) -> CGImage {
+pub(super) fn rgba_image((w, h, px): Picture) -> CGImage {
     let provider = CGDataProvider::from_buffer(Arc::new(px));
     CGImage::new(w, h, 8, 32, w * 4, &CGColorSpace::create_device_rgb(), kCGImageAlphaPremultipliedLast, &provider, false, kCGRenderingIntentDefault)
 }
@@ -1228,7 +1228,13 @@ pub fn run(act: Arc<Mutex<Activity>>, cursor: bool, apart: bool, stop: impl Fn()
         // asked once per stretch of work
         b.filter(|_| !*ear.get_or_insert_with(crate::ear::is_running))
     };
-    run_all(LEVEL, None, Control { what: Box::new(what), stop: Box::new(stop), note: Box::new(|| None), answer: Box::new(|_| {}), say: Box::new(|_| {}), mic: None, forget: Box::new(|| {}) }, drop_of(act, move || cursor && (!apart || CHOSEN.load(Ordering::Relaxed))))
+    let mut drop = drop_of(act, move || cursor && (!apart || CHOSEN.load(Ordering::Relaxed)));
+    let mut easel = super::ink::Easel::<super::ink_mac::MacPane>::default();
+    let next = move |s| {
+        easel.frame();
+        drop(s)
+    };
+    run_all(LEVEL, None, Control { what: Box::new(what), stop: Box::new(stop), note: Box::new(|| None), answer: Box::new(|_| {}), say: Box::new(|_| {}), mic: None, forget: Box::new(|| {}) }, next)
 }
 
 /// What the drop shows now, by the engine's events.

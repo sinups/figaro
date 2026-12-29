@@ -160,6 +160,18 @@ It does not tie the wait to the target: with X,Y name the control you click in `
 well, or what appeared near the point counts as a changed screen and the step is skipped.
 `expect` checks the result after acting. Both record their check verdicts in the result.
 
+## Show the person, without doing it
+
+When they ask where something is or how to do it themselves, draw over the screen:
+
+```
+"$FIGARO" engine draw '[{"circle":[310,187,640,221],"text":"1. The phone goes here"},{"arrow":[310,304,418,340],"text":"2. Then this"}]'
+```
+
+Boxes are in pixels of the last screenshot, the same as `box_px`. Also `box`, `underline`,
+`highlight`, `cross`, `check`, `line` `[x,y,x,y,…]` and `write` `[x,y]`. The words find a free
+place themselves. Nothing is pressed; it stays until Esc, `engine draw clear` or your next `run`.
+
 ## When a step fails
 
 - `readiness_timeout`, `readiness_unavailable`: the precondition did not hold or could not

@@ -44,6 +44,21 @@
   " into pictures ",
   " in pictures "
  ],
+ "ink.filler": ["please", "the", "it", "that", "this", "my", "all", "off", "your"],
+ "ink.wipe": [
+  "clear",
+  "clear drawing",
+  "clear drawings",
+  "clear screen",
+  "erase",
+  "erase drawing",
+  "erase drawings",
+  "wipe",
+  "wipe drawing",
+  "wipe off",
+  "remove drawing",
+  "remove drawings"
+ ],
  "instant.actual_size": [
   "actual size",
   "reset zoom"

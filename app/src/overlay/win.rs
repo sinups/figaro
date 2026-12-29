@@ -274,10 +274,15 @@ pub struct Shown {
 }
 
 /// Runs the overlay on this thread, forever. `act` is kept current by the engine's
-/// events from another thread.
-pub fn run(act: Arc<Mutex<Activity>>) -> ! {
+/// events from another thread. `cursor`: the agent's cursor is shown, not only a drawing.
+pub fn run(act: Arc<Mutex<Activity>>, cursor: bool) -> ! {
     let mut yields = super::Yields::default();
+    let mut easel = super::ink::Easel::<super::ink_win::WinPane>::default();
     run_with(true, move || {
+        easel.frame();
+        if !cursor {
+            return None;
+        }
         let mut a = act.lock().unwrap();
         a.tick();
         let visual = super::visual(&a).filter(|_| !yields.now(&a))?;

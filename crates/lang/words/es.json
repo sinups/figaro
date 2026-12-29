@@ -1,5 +1,15 @@
 {
  "dictation.answers": ["no", "espera"],
+ "ink.filler": ["por", "favor", "el", "los", "la", "lo", "este", "esto", "todo"],
+ "ink.wipe": [
+  "borra",
+  "borrar",
+  "borra dibujo",
+  "borra dibujos",
+  "quita dibujo",
+  "quita dibujos",
+  "limpia pantalla"
+ ],
  "instant.press_name": [
   "pulsa",
   "pulsa en",

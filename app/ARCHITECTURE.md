@@ -40,6 +40,7 @@ Why not a model for every step: each look at the screen costs seconds and tokens
   - In `helper` mode there is no `show` event: the drop follows the pointer, and a ring spreads at the place of the click.
   - On Windows there is no show with the flight and the frame yet.
   - The `overlay` setting turns it off.
+- **The drawing** (`overlay/ink.rs`) is what the agent draws for the person. `sketch.rs` makes marks of the planner's line, `engine draw` turns them into points of the desktop and refuses when the screen has changed under them, `lay` places the words where the picture has the fewest edges, `Canvas` paints stroke by stroke. The letters are strokes of our own (`letters.txt`), so the words are written as by a pen in every language of the program. Each piece has a small click-through window (`ink_mac.rs`, `ink_win.rs`) that the overlay's loop keeps in step with the sheet, also when the `overlay` setting is off. `follow.rs` compares the engine's frames with the one the drawing was made on: the page's scroll and the window's move shift the drawing, and when the place is not found it hides instead of pointing at something else.
 
 ## 2. The engine
 
@@ -111,6 +112,7 @@ What you need to know for clicks to really go through:
 | `brain.rs` | who thinks (Claude Code, Codex or Ollama) and which Claude or Ollama model, the recommended Ollama models and the check that Ollama answers; the address and token of the person's own server, in `brain.json` |
 | `usage.rs` | how much of the Claude or Codex plan's limit is used and what share a task takes (`usage.jsonl`) |
 | `instant.rs` | short commands done without the planner: scrolling, tabs, back and forward, zoom, copy and paste, a named key, «again» |
+| `sketch.rs` | the marks of a drawing: targets by name, by number or by pixels; «erase it» |
 | `notes.rs` | the person's notes for the agent (`notes/*.md`): which go into a round, and writing down a rule said aloud |
 | `tabs.rs` | which browser tab is Figaro's and which page is open already; its own pages are kept in `tabs.json` (owner only, a week) |
 | `memory.rs` | the last tasks and those cut short, with their plan and steps, in `memory.json` (owner only, a week); the running task is written every round. Only the pilot writes it; the window deletes it |

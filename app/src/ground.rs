@@ -200,6 +200,22 @@ fn beyond(frame: &Value, name: &str) -> bool {
     frame["beyond"].as_array().is_some_and(|b| b.iter().any(|n| n.as_str() == Some(name.trim())))
 }
 
+/// The box of what a drawing is about: `#7`, `«Name»`, `«Name» in «Group»`, or words that can
+/// only be read on the picture.
+pub fn place_of(target: &str, frame: &Value) -> Result<[f64; 4], String> {
+    let target = target.trim();
+    let named = if target.starts_with(['#', '«']) { target.to_string() } else { format!("«{}»", target) };
+    // the same finding as for a step that only points
+    let mut step = json!({"do": format!("move {}", named)});
+    by_list(&mut step, frame)?;
+    let at = step["do"].as_str().and_then(|d| d.strip_prefix("move ")).and_then(|d| d.split_once(','));
+    let (x, y): (f64, f64) = at.and_then(|(x, y)| Some((x.trim().parse().ok()?, y.trim().parse().ok()?))).ok_or_else(|| format!("no place for {}", target))?;
+    let area = |e: &Value| -> Option<[f64; 4]> { serde_json::from_value(e["box_px"].clone()).ok() };
+    let listed = frame["elements"].as_array().and_then(|els| els.iter().filter(|e| e["center_px"][0] == x && e["center_px"][1] == y).find_map(area));
+    let read = || printed(frame["png"].as_str().unwrap_or("")).into_iter().map(|(_, b)| b).find(|b| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3]);
+    Ok(listed.or_else(read).unwrap_or([x - 14.0, y - 9.0, x + 14.0, y + 9.0]))
+}
+
 /// The name this step gives, when it is that of a control out of view, which can be brought into it.
 pub fn out_of_view(step: &Value, frame: &Value) -> Option<String> {
     let (verb, rest) = step["do"].as_str()?.trim().split_once(' ')?;

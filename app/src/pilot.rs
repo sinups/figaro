@@ -1509,6 +1509,13 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
         }
         return ok;
     }
+    // "erase the drawing", while there is one
+    if !went_on && !crate::compare::on() && crate::sketch::asks_wipe(task) && crate::sketch::wipe() {
+        let summary = tr!("Wiped off.").to_string();
+        remember(task, true, &summary);
+        emit(json!({"type": "task_done", "ok": true, "summary": summary, "seconds": (started.elapsed().as_secs_f64() * 10.0).round() / 10.0, "spend": Spend::default().json()}));
+        return true;
+    }
     // "press Save": one control of exactly this name is pressed; anything less clear is the planner's
     let mut tried: Option<String> = None;
     if let Some(name) = (!went_on && !crate::compare::on()).then(|| crate::instant::press_named(task)).flatten() {
@@ -1922,7 +1929,7 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
             }
             continue;
         }
-        let plan = parse_plan(&reply);
+        let mut plan = parse_plan(&reply);
         emit(json!({"type": "plan", "round": round, "steps": plan.steps.len(), "early": ran_early, "do": plan.steps.iter().filter_map(|s| s.get("do").and_then(|d| d.as_str())).collect::<Vec<_>>(), "risk": plan.steps.iter().filter_map(|s| s.get("risk").map(|r| json!([s["do"], r]))).collect::<Vec<_>>(), "todo": plan.todo, "done": plan.done, "spend": s.json()}));
         // the whole reply begins with what ran, or nothing more of it runs
         if ran_early > 0 && plan.steps.get(..ran_early) != Some(&early.steps[..]) {
@@ -1992,7 +1999,7 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
         if !plan.remember.is_empty() {
             let told = write_down(task, &plan.remember);
             // nothing else to do: the phrase was only about the rule
-            let alone = !worked && plan.steps.is_empty() && plan.said.is_none() && plan.zoom.is_none() && plan.broken.is_none();
+            let alone = !worked && plan.steps.is_empty() && plan.said.is_none() && plan.zoom.is_none() && plan.draw.is_none() && plan.broken.is_none();
             match told {
                 Some(t) if alone => {
                     kind = "answer";
@@ -2009,6 +2016,26 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
             zooms += 1;
             history.push(look_closer(round, area, zooms, &mut closer));
             continue;
+        }
+        if let Some(marks) = plan.draw.take() {
+            if !plan.steps.is_empty() {
+                // the steps change the screen it was meant for
+                (plan.done, plan.said) = (None, None);
+                history.push(format!("Round {}: your drawing was not made, because steps came with it: send the draw line again, alone with your answer, on the screen they lead to.", round));
+            } else {
+                let drawn = crate::sketch::draw(&marks, &frame);
+                emit(json!({"type": "draw", "marks": marks, "why_not": drawn.as_ref().err()}));
+                if let Err(why) = drawn {
+                    history.push(format!("Round {}: nothing was drawn: {}. Send the whole draw line again for this screen, or answer in words.", round, why));
+                    continue;
+                }
+                if plan.said.is_none() && (plan.done.is_none() || !worked) {
+                    kind = "answer";
+                    let words = if marks.is_empty() { tr!("Wiped off.") } else { tr!("Drawn on the screen. Esc wipes it off.") };
+                    outcome = (true, plan.done.clone().unwrap_or_else(|| words.into()));
+                    break;
+                }
+            }
         }
         if !plan.list.is_empty() || !plan.files.is_empty() || plan.back {
             own_up!();
@@ -4203,6 +4230,7 @@ Reply with JSON lines only — no prose, no code fences. One step per line:
 {{"do":"scroll 3000","until":"Total"}} — scroll down until these words come into view: a few words exactly as they are written there. It stops at them, so it never goes past. This is the way whenever you look for something you can name (a heading, a label, a setting), also right after an "open": {{"do":"open {settings}"}}, {{"do":"scroll 3000","until":"Scale"}}. Only to read on with nothing to name: {{"do":"scroll 300"}}, 300 px, negative goes up. It scrolls what is under the pointer; {{"do":"move X,Y"}} onto a pane first when the window has several. A control the list names as out of view needs no scroll at all: click it by name
 {{"do":"look"}} — a picture of the screen at that moment, between two steps: it comes with the next round, together with the screenshot. It is for what you only have to read or check on the way while you know the next step already
 {{"zoom":[X0,Y0,X1,Y1]}} — a line of your reply, not a tool: this part of the screenshot comes enlarged with the next round, as sharp as on the person's screen. Send it and end the reply. For what you must read and cannot for certain: small print, digits, a crowded toolbar. Never guess such a thing. Alone or after steps; not for what the list already says.
+{{"draw":[{{"circle":"«Phone»","text":"1. The number goes here"}},{{"arrow":"«Save»","text":"2. Then this"}}]}} — draws over the screen, by hand, for the person to see: when they ask to show, circle, mark, underline or point at something, or where a thing is, how to do something here, what a part of this screen means. Kinds: circle, box, underline, highlight, cross, check, arrow, each with its target: a name or a number of the list as in a click, or [X0,Y0,X1,Y1] of the screenshot; also {{"write":[X,Y],"text":"…"}} and {{"line":[X,Y,X2,Y2,…]}} through points. "text" is optional, a few words in the person's language: they are put in a free place by themselves; number them when there is an order. "color" only when it means something: green, red, orange, yellow, blue, purple. One to four marks, only on what counts, and only on what is on this very screen. All in one line, without steps, then the answer line, in one or two sentences. To show what is not in view, get there with steps first and draw in the next round. It presses and changes nothing; the person does the thing themselves. {{"draw":"clear"}} wipes it.
 {{"list":"~/Downloads"}} — a line of its own: what is in that folder (names, sizes, dates) comes with the next round, without opening its window. The folder's real name on disk, from ~
 {{"files":[{{"move":["*.pdf","Bill 3.docx"],"in":"~/Downloads","to":"~/Downloads/Documents"}},{{"move":"IMG_1.jpg","in":"~/Downloads","as":"Beach.jpg"}},{{"trash":["*.dmg"],"in":"~/Downloads"}},{{"folder":"~/Desktop/New"}}]}} — sort, rename, throw away or make folders: always this way, all in one line, never by dragging or menus in {finder}. "to" is a folder, made when missing; "as" is a new name; * stands for anything, any case. Look with "list" first unless you know the names. Only in folders the person named or is asked about; nothing is replaced, nothing is deleted for good. The pilot itself shows the person the list and asks for their yes, so do not ask and put no "risk". When this line finishes the task, put the done line right after it. It does not copy, open or read files: for that use the windows
 {{"files":"back"}} — puts back the files changed last this way, when the person asks for it
@@ -5140,6 +5168,8 @@ struct Plan {
     resume: Option<usize>,
     /// A part of the screenshot to show enlarged.
     zoom: Option<[f64; 4]>,
+    /// Marks to draw over the screen; none in it: the drawing is wiped.
+    draw: Option<Vec<Value>>,
     /// Folders to look into without their windows.
     list: Vec<String>,
     /// Changes to files, made by files.rs; `back` puts the last ones back.
@@ -5205,6 +5235,11 @@ fn parse_plan(reply: &str) -> Plan {
         }
         if let Some(a) = v.get("zoom") {
             p.zoom = serde_json::from_value(a.clone()).ok();
+            continue;
+        }
+        if let Some(d) = v.get("draw") {
+            let marks = d.as_array().cloned().unwrap_or_else(|| if d.is_object() { vec![d.clone()] } else { Vec::new() });
+            p.draw = Some(marks);
             continue;
         }
         if let Some(folder) = v.get("list").and_then(|f| f.as_str()) {
@@ -5300,7 +5335,7 @@ enum EarlyLine {
 
 /// Lines that change what the steps of a reply mean, or may need the person: once one of
 /// them is seen, nothing more runs before the reply is whole.
-const NOT_EARLY: &[&str] = &["risk", "ask", "sign_in", "answer", "ignore", "remember", "files", "list", "zoom", "done", "check", "failed"];
+const NOT_EARLY: &[&str] = &["risk", "ask", "sign_in", "answer", "ignore", "remember", "files", "list", "zoom", "draw", "done", "check", "failed"];
 
 fn early_line(line: &str) -> EarlyLine {
     let l = line.trim();
@@ -6453,6 +6488,43 @@ mod tests {
             };
             println!("{} {} | {} | {} | {} ms ${:.4}", if fits(want, got) { "ok " } else { "BAD" }, got, phrase, reply.replace('\n', " ⏎ "), s.planner_ms, s.cost_usd.unwrap_or(0.0));
             if !fits(want, got) {
+                wrong.push(phrase);
+            }
+        }
+        assert!(wrong.is_empty(), "{:?}", wrong);
+    }
+
+    /// Asks the real planner to show things on a made-up screen: does it draw, and only then.
+    #[test]
+    #[ignore = "asks the real planner"]
+    fn it_draws_when_asked_to_show_live() {
+        let o = options(&[]).unwrap();
+        let frame = json!({"size_px":[1440,900],"ax":{"app":"Browser","bundle":"com.example.browser","window_title":"New order"},
+            "elements":[{"n":1,"role":"AXTextField","title":"Name","state":"Anna","center_px":[475,135],"box_px":[310,118,640,152]},
+                {"n":2,"role":"AXTextField","title":"Phone","center_px":[475,204],"box_px":[310,187,640,221]},
+                {"n":3,"role":"AXTextField","title":"Address","center_px":[475,273],"box_px":[310,256,640,290]},
+                {"n":4,"role":"AXButton","title":"Save","center_px":[364,322],"box_px":[310,304,418,340]}]});
+        let mut wrong = vec![];
+        for (want, phrase) in [
+            ("draw", "покажи, куда тут вписать телефон"),
+            ("draw", "обведи кнопку, которой сохранить"),
+            ("draw", "объясни по шагам, как мне самому заполнить этот заказ"),
+            ("draw", "where is the address field?"),
+            ("steps", "впиши телефон 555 0142 и сохрани"),
+            ("said", "сколько будет семь на восемь"),
+        ] {
+            forget_conversation();
+            let (reply, s) = ask_planner(&o, &prompt(false, phrase, "(none)", "", &screen_words("", &frame, &[], 1, 40)), &[], &mut |_| {}).unwrap();
+            let p = parse_plan(&reply);
+            let marks = p.draw.as_ref().map(|d| d.iter().map(|m| crate::sketch::mark(m, &frame)).collect::<Vec<_>>());
+            let got = match &marks {
+                Some(m) if !m.is_empty() && m.iter().all(Result::is_ok) && p.steps.is_empty() && matches!(p.said, Some(Said::Answer(_))) => "draw",
+                Some(_) => "drawn wrong",
+                None if !p.steps.is_empty() => "steps",
+                None => "said",
+            };
+            println!("{} {} | {} | {} | {} ms", if got == want { "ok " } else { "BAD" }, got, phrase, reply.replace('\n', " ⏎ "), s.planner_ms);
+            if got != want {
                 wrong.push(phrase);
             }
         }
@@ -7738,6 +7810,7 @@ mod tests {
             r#"{"do":"key return","done":"Sent."}"#,
             r#"{"check":[]}"#,
             r#"{"zoom":[0,0,100,100]}"#,
+            r#"{"draw":[{"circle":[1,2,30,40]}]}"#,
             r#"{"files":[]}"#,
             r#"{"list":"~/Downloads"}"#,
             r#"{"remember":"use tabs"}"#,

@@ -11,6 +11,13 @@
 //! `pet` on macOS, `pet_win` and `pet_view` on Windows).
 
 pub mod draw;
+pub mod follow;
+pub mod ink;
+#[cfg(target_os = "macos")]
+mod ink_mac;
+#[cfg(target_os = "windows")]
+mod ink_win;
+mod letters;
 #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub mod flight;
 #[cfg(target_os = "macos")]
@@ -293,6 +300,18 @@ pub fn snapshot(args: &[String]) -> i32 {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     if args.iter().any(|a| a == "octopus") {
         return octo::sheet(&out);
+    }
+    if args.get(1).is_some_and(|a| a == "ink") {
+        return match ink::snapshot(&out, &args[2..]) {
+            Ok(()) => {
+                println!("{}", out);
+                0
+            }
+            Err(e) => {
+                eprintln!("{}", e);
+                1
+            }
+        };
     }
     #[cfg(target_os = "macos")]
     if args.iter().any(|a| a == "ear") {

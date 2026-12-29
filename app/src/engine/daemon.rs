@@ -299,7 +299,7 @@ pub fn serve(args: &[String]) -> i32 {
             c.halt(Why::Button);
         }
     };
-    #[cfg_attr(target_os = "macos", allow(unused_variables))]
+    #[cfg_attr(any(target_os = "macos", target_os = "windows"), allow(unused_variables))]
     let accept = std::thread::spawn(move || {
         for conn in listener.incoming() {
             match conn {
@@ -319,10 +319,8 @@ pub fn serve(args: &[String]) -> i32 {
         crate::overlay::mac::run(activity, prefs.overlay, apart, stop_button);
     }
     #[cfg(target_os = "windows")]
-    if prefs.overlay {
-        crate::overlay::win::run(activity);
-    }
-    #[cfg(not(target_os = "macos"))]
+    crate::overlay::win::run(activity, prefs.overlay);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
         let _ = accept.join();
         0
@@ -344,6 +342,9 @@ fn watch_person(ctx: Arc<Ctx>, touch_too: bool) {
             esc_was = down;
             let touched = tap && matches!(watch::foreign_since(since), Some(watch::Kind::Click | watch::Kind::Keyboard));
             let mut g = ctx.guard.lock().unwrap();
+            if esc && g.esc_is_free(Instant::now()) {
+                crate::overlay::ink::wipe_seen();
+            }
             if let Some(why) = g.poll(Input { esc, touched }, touch_too, Instant::now()) {
                 ctx.halted(why);
             }
@@ -531,6 +532,17 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
             let _ = out.flush();
             shutdown(&ctx);
         }
+        // rings, arrows and words over the screen; nothing under them is touched
+        "draw" => {
+            let answer = match draw(&req, &ctx.hub) {
+                Ok(changed) => {
+                    ctx.guard.lock().unwrap().answered();
+                    serde_json::json!({"type":"ok","changed":changed})
+                }
+                Err(why) => serde_json::json!({"type":"error","message":why}),
+            };
+            let _ = out.write_all(line(&answer).as_bytes());
+        }
         "observe" | "zoom" | "run" => {
             let area = req.get("area").and_then(|a| serde_json::from_value::<[f64; 4]>(a.clone()).ok());
             if cmd == "zoom" && area.is_none() {
@@ -556,6 +568,8 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 ctx.stop.store(false, Ordering::SeqCst);
             }
             if cmd == "run" {
+                // the agent goes to work: what was drawn for the person is behind them
+                crate::overlay::ink::wipe();
                 // the mode is switched in the window while the engine runs
                 ctx.show_ms.store(if ctx.overlay { super::prefs::EnginePrefs::load().show_ms() } else { 0 }, Ordering::Relaxed);
             }
@@ -665,6 +679,61 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
     }
 }
 
+/// Puts up the marks of a `draw` request, given in the pixels of its frame, in place of the
+/// drawing before; none: wipes it. False: there was nothing to wipe.
+fn draw(req: &serde_json::Value, hub: &Arc<super::frames::FrameHub>) -> Result<bool, String> {
+    use crate::overlay::{follow, ink};
+    let marks: Vec<ink::Mark> = serde_json::from_value(req["marks"].clone()).map_err(|e| format!("Not a drawing: {}", e))?;
+    if marks.is_empty() {
+        return Ok(ink::wipe());
+    }
+    if let Some(m) = marks.iter().find(|m| !m.whole()) {
+        return Err(format!("{:?} has not the numbers it needs: a box is [x0,y0,x1,y1], a point [x,y]", m.kind));
+    }
+    let now = hub.fresh(hub.clock().now_us().saturating_sub(150_000), Duration::from_millis(500))?;
+    let seen = match req["frame_id"].as_u64() {
+        Some(id) => hub.meta(id).ok_or("that frame is too old: look again")?,
+        None => now.meta.clone(),
+    };
+    let point = |x: f64, y: f64| seen.map.to_points(x, y);
+    let marks: Vec<ink::Mark> = marks
+        .into_iter()
+        .take(ink::MOST)
+        .map(|m| {
+            let at = m.at.chunks(2).flat_map(|p| { let q = point(p[0], p[1]); [q.0, q.1] }).collect();
+            ink::Mark { at, from: m.from.map(|p| point(p[0], p[1]).into()), ..m }
+        })
+        .collect();
+    // the screen may have gone on while the model thought
+    if !still_there(&marks, &seen, &now.meta) {
+        return Err(MOVED.into());
+    }
+    let screen = now.meta.display_rect();
+    let busy = ink::Busy::new(&now.rgb, screen);
+    let number = ink::put_up(ink::lay(&marks, screen, &busy, ink::unit(), crate::tr!("Esc: wipe it off")));
+    follow::begin(number, now, hub.clone());
+    Ok(true)
+}
+
+/// What a `draw` answers when the screen is not the one it was decided on.
+pub(crate) const MOVED: &str = "The screen has changed since that frame: look again.";
+
+/// Is what the marks are about still where the frame `was` had it?
+fn still_there(marks: &[crate::overlay::ink::Mark], was: &super::frames::FrameMeta, now: &super::frames::FrameMeta) -> bool {
+    if was.id == now.id {
+        return true;
+    }
+    if !was.same_display(now) {
+        return false;
+    }
+    marks.iter().filter(|m| m.kind != crate::overlay::ink::Kind::Write).filter_map(|m| m.area()).all(|r| {
+        let r = r.inflate(20.0);
+        let tiles: Vec<usize> = (0..now.tiles.len()).filter(|i| now.tile_rect(*i).intersects(&r)).collect();
+        let changed = tiles.iter().filter(|i| was.tiles.tile_differs(&now.tiles, **i, 24)).count();
+        changed * 5 <= tiles.len() * 2
+    })
+}
+
 // ---------------------------------------------------------------- client
 
 /// After a task begins, this long the person's clicks and keys are taken for the ones
@@ -683,6 +752,11 @@ figaro engine <command>
   run [FILE|-]         run engine events (JSON lines) from FILE or stdin;
                        prints results; exit 0 if every step succeeded
       --all            also print fresh/own events (masks, our regions)
+  draw MARKS|clear     draw over the screen, for the person to see: JSON such as
+                       [{\"circle\":[X0,Y0,X1,Y1],\"text\":\"Press here\"}], in pixels
+                       of the last screenshot; also box, underline, highlight,
+                       cross, check, arrow, line [X,Y,X,Y…], write [X,Y];
+                       touches nothing; stays until Esc or draw clear
   stop                 end what the agent does now (the person: one Esc, or “Stop”)
   resume               go on after the person stopped it: only when they asked for that
   listen [--timeout S] wait for the next spoken command (hold the dictation
@@ -831,6 +905,17 @@ pub(crate) fn request_observe(settle: Duration, changed: bool) -> Result<UnixStr
 /// A look at the screen with the control of this name, one of a frame's `beyond`, in view.
 pub(crate) fn request_reveal(name: &str) -> Result<UnixStream, String> {
     send_request(&serde_json::json!({ "cmd": "observe", "reveal": name }), true)
+}
+
+/// Draws `marks`, in the pixels of frame `frame_id` or of the latest one, over the screen;
+/// an empty list wipes the drawing. False: there was none.
+pub(crate) fn request_draw(marks: &[crate::overlay::ink::Mark], frame_id: Option<u64>) -> Result<bool, String> {
+    let s = send_request(&serde_json::json!({ "cmd": "draw", "marks": marks, "frame_id": frame_id }), !marks.is_empty())?;
+    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut l = String::new();
+    BufReader::new(s).read_line(&mut l).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_default();
+    if v["type"] == "ok" { Ok(v["changed"] == true) } else { Err(v["message"].as_str().unwrap_or("the engine did not answer").into()) }
 }
 
 /// A part of the last frame, enlarged: `zoom` or `protocol_error` comes back.
@@ -1025,6 +1110,21 @@ pub fn client(args: &[String]) -> i32 {
             }
         }
         "run" => run(&args[1..]),
+        "draw" => {
+            let given = args.get(1).map(String::as_str).unwrap_or("-");
+            let text = if given == "-" { std::io::read_to_string(std::io::stdin()).unwrap_or_default() } else { given.to_string() };
+            let marks = match text.trim() {
+                "clear" => Ok(Vec::new()),
+                t => serde_json::from_str::<Vec<serde_json::Value>>(t).map_err(|e| e.to_string()).and_then(|m| m.iter().map(|m| crate::sketch::mark(m, &serde_json::Value::Null)).collect::<Result<Vec<_>, _>>()),
+            };
+            match marks.and_then(|m| request_draw(&m, None)) {
+                Ok(_) => 0,
+                Err(e) => {
+                    eprintln!("{}", e);
+                    1
+                }
+            }
+        }
         "listen" => crate::ear::listen(&args[1..]),
         "guide" => {
             println!("{}", crate::chat::guide());

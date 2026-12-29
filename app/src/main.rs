@@ -47,6 +47,7 @@ mod launch;
 mod licences;
 mod secret;
 mod settings;
+mod sketch;
 mod setup;
 mod update;
 mod voice;

@@ -120,6 +120,18 @@ impl Guard {
         true
     }
 
+    /// A drawing for the person is an answer: whoever made it plans nothing more.
+    pub fn answered(&mut self) {
+        self.planning = None;
+    }
+
+    /// One Esc does one thing: while there is work to stop or a question to decline, it is
+    /// for that; only otherwise it wipes the drawing. Asked before `poll`.
+    pub fn esc_is_free(&self, now: Instant) -> bool {
+        let same_press = |t: Instant| now.duration_since(t) < SAME_PRESS;
+        !self.in_control(now) && !self.stopped.is_some_and(|(_, t)| same_press(t)) && !self.declined.is_some_and(same_press)
+    }
+
     /// Called many times a second. The reason when the person has just taken over.
     /// `touch_too`: the setting that the person's clicks and keys stop the work.
     pub fn poll(&mut self, i: Input, touch_too: bool, now: Instant) -> Option<Why> {
@@ -147,6 +159,24 @@ impl Guard {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_esc_stops_and_the_next_one_wipes() {
+        let t = Instant::now();
+        let mut g = Guard::default();
+        assert!(g.esc_is_free(t), "nothing to stop");
+        g.begin_task();
+        assert!(!g.esc_is_free(t), "this one stops the work");
+        assert_eq!(g.poll(Input { esc: true, touched: false }, true, t), Some(Why::Esc));
+        assert!(!g.esc_is_free(t + SAME_PRESS / 2), "still the same press");
+        assert!(g.esc_is_free(t + SAME_PRESS * 2));
+        // an agent that looked, then drew: its Esc is for the drawing, not a stop
+        let mut g = Guard::default();
+        g.end(true, t);
+        assert!(!g.esc_is_free(t));
+        g.answered();
+        assert!(g.esc_is_free(t));
+    }
 
     const HOLD: Duration = Duration::from_secs(10);
 
