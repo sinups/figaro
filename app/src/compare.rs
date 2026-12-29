@@ -423,7 +423,7 @@ impl Program for Keys {
 /// A home with a messy Downloads; the window in front has nothing to do with it.
 struct Messy(PathBuf);
 
-const MESS: [&str; 9] = ["Invoice 12.pdf", "offer.PDF", "plan.docx", "IMG_0412.jpg", "IMG_0413.JPG", "screenshot.png", "Zoom.dmg", "Figma.dmg", "note.txt"];
+const MESS: [&str; 9] = ["Invoice 12.pdf", "offer.PDF", "plan.docx", "IMG_0412.jpg", "IMG_0413.JPG", "screenshot.png", "Player.dmg", "Fonts.dmg", "note.txt"];
 
 impl Messy {
     fn new() -> Messy {
@@ -466,7 +466,7 @@ impl Program for Messy {
         for f in ["IMG_0412.jpg", "IMG_0413.JPG", "screenshot.png"] {
             need(at("Pictures", f), &trf!("“{}” is not in its folder", f))?;
         }
-        need(!at("", "Zoom.dmg") && !at("", "Figma.dmg"), tr!("the installers are still there"))?;
+        need(!at("", "Player.dmg") && !at("", "Fonts.dmg"), tr!("the installers are still there"))?;
         need(self.0.join("Documents/Taxes.pdf").exists() && self.0.join("Desktop/Photo.jpg").exists(), tr!("touched other folders"))
     }
 }

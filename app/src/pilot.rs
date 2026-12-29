@@ -6378,7 +6378,7 @@ mod tests {
         for only in ["Молодец!", "Ты молодец, Фигаро", "Спасибо большое", "Спасибо, что помог.", "Спасибо за помощь", "Хорошо, что помог", "Thank you so much", "Thanks for your help!", "Good job, Figaro.", "Muchas gracias", "Gracias por la ayuda", "Merci beaucoup !", "Je t’aime", "Mulțumesc mult", "M-ai ajutat"] {
             assert_eq!(praise(only), Kind::Only, "{only}");
         }
-        for also in ["Да, это мой, спасибо. Полезно очень.", "Спасибо, что помог с кадастром.", "Спасибо, закрой окно", "Thanks, now close it"] {
+        for also in ["Да, это мой, спасибо. Полезно очень.", "Спасибо, что помог с таблицей.", "Спасибо, закрой окно", "Thanks, now close it"] {
             assert_eq!(praise(also), Kind::Also, "{also}");
         }
         // “good, now the next one” is how people go on, not a thank-you

@@ -587,9 +587,9 @@ pub struct Window {
     pub shown: bool,
 }
 
-/// Marker in `kCGEventSourceUserData` of every event we post ('SKYB'), so our own
+/// Marker in `kCGEventSourceUserData` of every event we post ('FIGA'), so our own
 /// input is never mistaken for the person's.
-pub const OWN_MARK: i64 = 0x534B_5942;
+pub const OWN_MARK: i64 = 0x4649_4741;
 
 /// The person's input, seen by a listen-only event tap: every mouse, button,
 /// scroll and key event that does not carry [`OWN_MARK`].

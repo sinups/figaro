@@ -877,7 +877,7 @@ pub fn snapshot(args: &[String]) -> i32 {
         ("answer", &plain, tr!("Done: Calculator shows 1000.").to_string()),
         ("answer-long", &plain, [done; 6].join("\n")),
         ("stopped", &halt, stopped.to_string()),
-        ("files", &confirm, tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from “Downloads”: “Zoom.dmg”, “Figma.dmg”\n• 12 from “Downloads” to “Downloads › Documents” (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from “Downloads” to “Downloads › Pictures” (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
+        ("files", &confirm, tr!("Confirm: change files, 18 in all?\n• 2 to the Trash from “Downloads”: “Player.dmg”, “Fonts.dmg”\n• 12 from “Downloads” to “Downloads › Documents” (new): “Bill 3.pdf”, “Offer.docx”, “Plan.pdf”, “Act.pdf” and 8 more\n• 4 from “Downloads” to “Downloads › Pictures” (new): “IMG_1.jpg”, “IMG_2.jpg”, “IMG_3.jpg”, “IMG_4.jpg”\nYou can also answer by voice: hold the key and say “yes” or “no”. Esc stops everything.").to_string()),
         ("put-back", &back, tr!("Downloads are sorted: documents and pictures are in their folders.\nTo undo it, click below or say “put the files back”.").to_string()),
         ("ask", &asks, tr!("What should the letter to Anna be about?\nType the answer, or hold the key and say it. Esc cancels.").to_string()),
     ] {
