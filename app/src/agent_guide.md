@@ -162,7 +162,9 @@ well, or what appeared near the point counts as a changed screen and the step is
 
 ## Show the person, without doing it
 
-When they ask where something is or how to do it themselves, draw over the screen:
+When they ask where something is or how to do it themselves, or when only they can do a step (their
+password, a code, a window of the system, a button that does not react to you), draw over the screen
+and say what to do there. In a task you can do yourself draw nothing.
 
 ```
 "$FIGARO" engine draw '[{"circle":[310,187,640,221],"text":"1. The phone goes here"},{"arrow":[310,304,418,340],"text":"2. Then this"}]'
