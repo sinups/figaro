@@ -131,12 +131,13 @@ impl Ctx {
         self.stop.store(true, Ordering::SeqCst);
         // after the step under way, if there is one
         let _ = self.tx.lock().unwrap().send(Inbound::Release);
-        let ev = serde_json::json!({"type": "stopped", "why": why.name()});
+        let ev = stopped_line(why);
         for (_, s) in self.tasks.lock().unwrap().iter_mut() {
             let _ = s.write_all(line(&ev).as_bytes());
         }
         self.watchers.send(&ev);
-        eprintln!("stopped by the person: {}", why.name());
+        let by = ev["by"].as_str().map(|b| format!(" ({})", b)).unwrap_or_default();
+        eprintln!("stopped by the person: {}{}", why.name(), by);
     }
 
     fn touch(&self) {
@@ -578,7 +579,9 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
                 // under the guard's lock: a stop that comes now is not lost
                 let mut g = ctx.guard.lock().unwrap();
                 if let Err(why) = g.begin(cmd == "run", Instant::now()) {
-                    let _ = out.write_all(line(&serde_json::json!({"type":"stopped","why":why.name(),"message":STOPPED})).as_bytes());
+                    let mut said = stopped_line(why);
+                    said["message"] = STOPPED.into();
+                    let _ = out.write_all(line(&said).as_bytes());
                     return;
                 }
                 // a stop from an earlier run (Esc, ⌘⇧., `engine stop`) ends with that run
@@ -702,6 +705,15 @@ fn handle(stream: UnixStream, ctx: Arc<Ctx>) {
 
 /// The controls no words of a drawing go into: there they would look like the control's own.
 const FIELDS: [&str; 6] = ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox", "AXPopUpButton", "AXButton"];
+
+/// Why the work ended; for the person's input also what it was: a click, a scroll or a key.
+fn stopped_line(why: Why) -> serde_json::Value {
+    let mut v = serde_json::json!({"type": "stopped", "why": why.name()});
+    if why == Why::UserInput {
+        v["by"] = crate::desktop::watch::latest().into();
+    }
+    v
+}
 
 const STOPPED: &str = "The person stopped the work. Do not go on unless they ask.";
 

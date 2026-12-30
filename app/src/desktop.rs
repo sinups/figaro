@@ -594,7 +594,7 @@ pub const OWN_MARK: i64 = 0x4649_4741;
 /// The person's input, seen by a listen-only event tap: every mouse, button,
 /// scroll and key event that does not carry [`OWN_MARK`].
 pub mod watch {
-    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
     use std::sync::OnceLock;
     use std::time::{Duration, Instant};
 
@@ -613,6 +613,37 @@ pub mod watch {
                 Kind::Click => "click",
                 Kind::Keyboard => "keyboard",
             }
+        }
+    }
+
+    /// What the latest of it was, for the log and a report: never which key, and never where.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum What {
+        Press,
+        LetGo,
+        Scroll,
+        Key,
+    }
+
+    /// 0: nothing yet; else `What` + 1, and `BY_PROGRAM` when no hand did it.
+    static LATEST: AtomicU8 = AtomicU8::new(0);
+    const BY_PROGRAM: u8 = 0x80;
+
+    /// `by_program`: another program sent it (a remote desktop, a key remapper).
+    pub(crate) fn note(what: What, by_program: bool) {
+        LATEST.store((what as u8 + 1) | if by_program { BY_PROGRAM } else { 0 }, Ordering::Relaxed);
+    }
+
+    /// The latest click, scroll or key of the person, in words for the log.
+    pub fn latest() -> &'static str {
+        let v = LATEST.load(Ordering::Relaxed);
+        let program = v & BY_PROGRAM != 0;
+        match v & !BY_PROGRAM {
+            1 => if program { "click by a program" } else { "click" },
+            2 => if program { "button let go by a program" } else { "button let go" },
+            3 => if program { "scroll by a program" } else { "scroll" },
+            4 => if program { "key by a program" } else { "key" },
+            _ => "",
         }
     }
 
@@ -727,7 +758,7 @@ pub mod watch {
 
 #[cfg(target_os = "macos")]
 mod imp_watch {
-    use super::watch::{record, record_escape, Kind};
+    use super::watch::{note, record, record_escape, Kind, What};
     use core_foundation::base::TCFType;
     use core_foundation::runloop::{kCFRunLoopCommonModes, CFRunLoop};
     use core_graphics::event::{CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType, CallbackResult, EventField};
@@ -787,6 +818,16 @@ mod imp_watch {
                         l.y
                     );
                 }
+                let what = match ty {
+                    LeftMouseDown | RightMouseDown | OtherMouseDown => Some(What::Press),
+                    LeftMouseUp | RightMouseUp | OtherMouseUp => Some(What::LetGo),
+                    ScrollWheel => Some(What::Scroll),
+                    KeyDown => Some(What::Key),
+                    _ => None,
+                };
+                if let Some(w) = what.filter(|_| !own) {
+                    note(w, ev.get_integer_value_field(EventField::EVENT_SOURCE_UNIX_PROCESS_ID) != 0);
+                }
                 record(kind, own);
                 CallbackResult::Keep
             },
@@ -816,6 +857,8 @@ mod imp_watch {
 
 #[cfg(target_os = "windows")]
 use imp::watch as imp_watch;
+#[cfg(target_os = "windows")]
+pub use imp::watch::holds_modifier;
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod imp_watch {

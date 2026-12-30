@@ -95,6 +95,16 @@ fn publish(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     crate::files::write_atomically(path, bytes)
 }
 
+fn restore(path: &Path, tone: Tone) -> std::io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    publish(path, &wav_bytes(&tone.samples(), RATE))
+}
+
 impl Player {
     /// Prepares the signal files in `dir`. `failed` learns why a signal did not sound later.
     pub fn new(dir: PathBuf, failed: OnFailure) -> Result<Player, String> {
@@ -111,6 +121,10 @@ impl Player {
 
     pub fn play(&self, tone: Tone, volume: f32) {
         let Some(path) = self.files.get(&tone) else { return };
+        // the system clears its temporary folder of files nobody opened for some days
+        if let Err(e) = restore(path, tone) {
+            return (self.failed)(trf!("There will be no sounds: cannot write {}: {e}", path.display(), e = e));
+        }
         let child = std::process::Command::new("/usr/bin/afplay")
             .arg("-v")
             .arg(format!("{:.2}", volume.clamp(0.0, 1.0) * 1.6))
@@ -127,5 +141,22 @@ impl Player {
             }
             Err(e) => failed(trf!("The sound was not played: cannot start afplay: {e}", e = e)),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_sound_the_system_cleared_away_is_written_again() {
+        let dir = std::env::temp_dir().join(format!("figaro-tones-test-{}", std::process::id()));
+        let player = Player::new(dir.clone(), Arc::new(|_| {})).unwrap();
+        let path = player.files[&Tone::Done].clone();
+        let whole = std::fs::read(&path).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        restore(&path, Tone::Done).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

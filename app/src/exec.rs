@@ -202,6 +202,21 @@ impl Executor {
         Ok(())
     }
 
+    /// Windows adds the Ctrl the person holds to our click. Held for long it is their turn.
+    #[cfg(target_os = "windows")]
+    fn modifiers_let_go(&mut self) -> Result<(), ExecError> {
+        const HELD_MOST: Duration = Duration::from_secs(5);
+        let began = Instant::now();
+        while !self.settings.dry_run && desktop::holds_modifier() {
+            self.poll_stop()?;
+            if began.elapsed() > HELD_MOST {
+                return if self.settings.pause_on_user_input { Err(ExecError::Interrupted) } else { Ok(()) };
+            }
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        Ok(())
+    }
+
     fn pause(&mut self, d: Duration) -> Result<(), ExecError> {
         let end = Instant::now() + d;
         while Instant::now() < end {
@@ -349,6 +364,10 @@ impl Executor {
 
     pub fn run(&mut self, cmd: &Command) -> Result<(), ExecError> {
         self.poll_stop()?;
+        #[cfg(target_os = "windows")]
+        if !matches!(cmd, Command::Move { .. } | Command::Sleep(_) | Command::Release) {
+            self.modifiers_let_go()?;
+        }
         match cmd {
             Command::Move { x, y, speed } => {
                 let (cx, cy) = self.map.to_picture(self.cursor().0, self.cursor().1);
@@ -384,6 +403,8 @@ impl Executor {
                 if !self.settings.dry_run {
                     // at the point itself: the person may be nudging the mouse meanwhile
                     let (x, y) = goal.unwrap_or_else(|| self.cursor());
+                    #[cfg(target_os = "windows")]
+                    self.modifiers_let_go()?;
                     for n in 1..=*count {
                         desktop::button(*button, true, x, y, n as i64, self.flags()).map_err(ExecError::Failed)?;
                         std::thread::sleep(Duration::from_millis(12));

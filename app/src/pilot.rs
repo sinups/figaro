@@ -901,13 +901,22 @@ fn why_cut(results: &[Value]) -> String {
 
 /// The person said stop. Once per task.
 fn halt(why: &str) {
+    halt_by(why, "");
+}
+
+/// What the engine says of a stop: why, and for the person's input what it was.
+fn halt_told(v: &Value) {
+    halt_by(v["why"].as_str().unwrap_or(""), v["by"].as_str().unwrap_or(""));
+}
+
+fn halt_by(why: &str, by: &str) {
     if STOP.load(Ordering::SeqCst) || !BUSY.load(Ordering::SeqCst) {
         return;
     }
     *WHY.lock().unwrap() = why.into();
     *STOPPED_AT.lock().unwrap() = Some(Instant::now());
     STOP.store(true, Ordering::SeqCst);
-    emit(json!({"type": "stopping", "why": why}));
+    emit(json!({"type": "stopping", "why": why, "by": by}));
     crate::voice::hush();
 }
 
@@ -1055,7 +1064,7 @@ impl Held {
             for l in lines.map_while(Result::ok) {
                 let v: Value = serde_json::from_str(&l).unwrap_or_default();
                 if v.get("type").and_then(|t| t.as_str()) == Some("stopped") {
-                    halt(v.get("why").and_then(|w| w.as_str()).unwrap_or(""));
+                    halt_told(&v);
                 }
             }
         });
@@ -2955,11 +2964,34 @@ fn observe_after(most: Duration, loading: bool) -> Result<Value, String> {
 
 const SILENT: &str = "silent";
 
+/// Another agent, or a step of ours that is just ending, has the engine.
+const ENGINE_BUSY: &str = "the engine is busy with another run";
+
+/// How long the engine is waited for while somebody else's steps run.
+const BUSY_MOST: Duration = Duration::from_secs(60);
+
+/// Asks again while the engine is busy: somebody else's steps are no reason to give up a task.
+/// What is done after the wait is checked against the screen as always.
+fn when_free<T>(most: Duration, halted: impl Fn() -> bool, mut ask: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let began = Instant::now();
+    loop {
+        match ask() {
+            Err(e) if e == ENGINE_BUSY && began.elapsed() < most => {
+                if halted() {
+                    return Err("stopped".into());
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            r => return r,
+        }
+    }
+}
+
 fn observe_once(most: Duration, loading: bool) -> Result<Value, String> {
     if let Some(f) = crate::compare::observe() {
         return f;
     }
-    frame_from(daemon::request_observe(most, loading)?)
+    when_free(BUSY_MOST, stopped, || frame_from(daemon::request_observe(most, loading)?))
 }
 
 /// The screen with the control of this name, which was out of view, brought into it.
@@ -2967,7 +2999,7 @@ fn observe_revealing(name: &str) -> Result<Value, String> {
     if crate::compare::on() {
         return Err("a recorded screen does not move".into());
     }
-    let f = frame_from(daemon::request_reveal(name)?)?;
+    let f = when_free(BUSY_MOST, stopped, || frame_from(daemon::request_reveal(name)?))?;
     emit(json!({"type": "revealed", "name": name, "beyond": f["beyond"].as_array().is_some_and(|b| b.iter().any(|n| n == name))}));
     Ok(f)
 }
@@ -2985,9 +3017,9 @@ fn frame_from(s: crate::ipc::UnixStream) -> Result<Value, String> {
         let v: Value = serde_json::from_str(&l).unwrap_or_default();
         match v.get("type").and_then(|t| t.as_str()) {
             Some("frame") => frame = Some(v),
-            Some("busy") => return Err("the engine is busy with another run".into()),
+            Some("busy") => return Err(ENGINE_BUSY.into()),
             Some("stopped") => {
-                halt(v.get("why").and_then(|w| w.as_str()).unwrap_or(""));
+                halt_told(&v);
                 return Err("stopped".into());
             }
             Some("protocol_error") => return Err(v.get("message").and_then(|m| m.as_str()).unwrap_or("").to_string()),
@@ -3838,7 +3870,6 @@ fn run_steps(steps: &[Value], frame_id: Option<u64>) -> Result<Vec<Value>, Strin
         return Ok(r);
     }
     let _own = OwnEsc::of(steps);
-    let mut s = daemon::request("run", true)?;
     let scenario = format!("pilot-{}", std::process::id());
     let mut lines = vec![json!({"op": "start", "scenario": scenario}).to_string()];
     let mut limits = Vec::new();
@@ -3872,7 +3903,15 @@ fn run_steps(steps: &[Value], frame_id: Option<u64>) -> Result<Vec<Value>, Strin
         lines.push(ev.to_string());
     }
     lines.push(r#"{"cmd":"end"}"#.into());
-    s.write_all((lines.join("\n") + "\n").as_bytes()).map_err(|e| e.to_string())?;
+    let lines = lines.join("\n") + "\n";
+    when_free(BUSY_MOST, stopped, || send_steps(&lines, &limits, &cut))
+}
+
+/// One try at the steps. `ENGINE_BUSY` comes before the first of them: nothing has run then.
+fn send_steps(lines: &str, limits: &[Duration], cut: &[(u64, u64)]) -> Result<Vec<Value>, String> {
+    let mut s = daemon::request("run", true)?;
+    // a busy engine answers and hangs up without reading: its answer tells more than the error
+    let sent = s.write_all(lines.as_bytes());
     let mut out = Vec::new();
     let mut from = BufReader::new(s);
     let mut ended = 0;
@@ -3896,9 +3935,9 @@ fn run_steps(steps: &[Value], frame_id: Option<u64>) -> Result<Vec<Value>, Strin
         }
         let mut v: Value = serde_json::from_str(&l).unwrap_or_default();
         match v.get("type").and_then(|t| t.as_str()) {
-            Some("busy") => return Err("the engine is busy with another run".into()),
+            Some("busy") => return Err(ENGINE_BUSY.into()),
             Some("stopped") => {
-                halt(v.get("why").and_then(|w| w.as_str()).unwrap_or(""));
+                halt_told(&v);
                 return Err("stopped".into());
             }
             Some("result") | Some("escalate") | Some("protocol_error") => {
@@ -3916,7 +3955,10 @@ fn run_steps(steps: &[Value], frame_id: Option<u64>) -> Result<Vec<Value>, Strin
             _ => {}
         }
     }
-    Ok(out)
+    match sent {
+        Err(e) if out.is_empty() => Err(e.to_string()),
+        _ => Ok(out),
+    }
 }
 
 /// A window Figaro may not touch (a system prompt) was in front on `frame`: waits for it to
@@ -6350,6 +6392,27 @@ mod tests {
         ALONE.lock().unwrap_or_else(|e| e.into_inner())
     }
     use super::*;
+
+    #[test]
+    fn a_busy_engine_is_waited_for_and_other_trouble_is_not() {
+        let mut asked = 0;
+        let got = when_free(BUSY_MOST, || false, || {
+            asked += 1;
+            if asked < 3 { Err(ENGINE_BUSY.to_string()) } else { Ok(asked) }
+        });
+        assert_eq!(got, Ok(3));
+        // not for ever
+        assert_eq!(when_free(Duration::from_millis(150), || false, || Err::<(), _>(ENGINE_BUSY.to_string())), Err(ENGINE_BUSY.to_string()));
+        let mut asked = 0;
+        let _ = when_free(BUSY_MOST, || false, || {
+            asked += 1;
+            Err::<(), _>("no frame".to_string())
+        });
+        assert_eq!(asked, 1);
+        // Esc ends the wait
+        let got = when_free(BUSY_MOST, || true, || Err::<(), _>(ENGINE_BUSY.to_string()));
+        assert_eq!(got, Err("stopped".to_string()));
+    }
 
     #[test]
     fn a_window_in_the_background_waits_for_the_person_to_leave() {

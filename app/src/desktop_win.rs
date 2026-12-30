@@ -695,20 +695,29 @@ fn vk(code: u16) -> Option<(u16, bool)> {
 /// The person's input through low-level hooks; our events carry `OWN_MARK` in
 /// `dwExtraInfo`. Escape is recorded apart: it is the stop key.
 pub mod watch {
-    use crate::desktop::watch::{record, record_escape, Kind};
+    use crate::desktop::watch::{note, record, record_escape, Kind, What};
     use std::sync::atomic::{AtomicU32, Ordering};
     use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT, WH_KEYBOARD_LL,
-        WH_MOUSE_LL, WM_KEYDOWN, WM_MOUSEMOVE, WM_SYSKEYDOWN,
+        CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage, KBDLLHOOKSTRUCT, LLKHF_INJECTED, LLMHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+        WH_KEYBOARD_LL, WH_MOUSE_LL, WM_KEYDOWN, WM_LBUTTONUP, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_XBUTTONUP,
     };
 
     unsafe extern "system" fn on_mouse(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         if code >= 0 && l != 0 {
             let m = &*(l as *const MSLLHOOKSTRUCT);
             let kind = if w as u32 == WM_MOUSEMOVE { Kind::Pointer } else { Kind::Click };
-            record(kind, m.dwExtraInfo == crate::desktop::OWN_MARK as usize);
+            let own = m.dwExtraInfo == crate::desktop::OWN_MARK as usize;
+            if kind == Kind::Click && !own {
+                let what = match w as u32 {
+                    WM_MOUSEWHEEL | WM_MOUSEHWHEEL => What::Scroll,
+                    WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP => What::LetGo,
+                    _ => What::Press,
+                };
+                note(what, m.flags & LLMHF_INJECTED != 0);
+            }
+            record(kind, own);
         }
         CallNextHookEx(std::ptr::null_mut(), code, w, l)
     }
@@ -732,14 +741,54 @@ pub mod watch {
         vk != 0 && (talk.contains(&vk) || (talk.contains(&RIGHT_ALT) && vk == LEFT_CTRL && scan == ADDED_BY_ALTGR))
     }
 
+    /// Shift, Ctrl and Alt, left and right, as a bit each: alone they do nothing in a program.
+    /// They begin a change of the keyboard's language, or are held by a resting hand. A Mac
+    /// does not count them either. The Windows key does something alone: it opens Start.
+    fn modifier(vk: u32) -> u32 {
+        const FIRST: u32 = 0xA0;
+        const LAST: u32 = 0xA5;
+        if (FIRST..=LAST).contains(&vk) { 1 << (vk - FIRST) } else { 0 }
+    }
+
+    /// Volume and media keys, Caps, Num and Scroll Lock, and the code laptops send for keys of
+    /// their own (brightness, Fn): the program in front gets nothing of them.
+    fn elsewhere(vk: u32) -> bool {
+        matches!(vk, 0xAD..=0xB3 | 0x14 | 0x90 | 0x91 | 0xFF)
+    }
+
+    /// The modifiers the person holds now, by `modifier`.
+    static HELD: AtomicU32 = AtomicU32::new(0);
+
+    /// The person holds Shift, Ctrl or Alt: a click of ours would become Ctrl+click.
+    pub fn holds_modifier() -> bool {
+        use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+        let held = HELD.load(Ordering::Relaxed);
+        // a release on the lock screen is not told to us: the key's own state is asked too
+        // SAFETY: the call takes a plain number.
+        (0xA0..=0xA5).any(|vk| held & modifier(vk) != 0 && unsafe { GetAsyncKeyState(vk as i32) } as u16 & 0x8000 != 0)
+    }
+
     unsafe extern "system" fn on_key(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if code >= 0 && l != 0 {
+            let k = &*(l as *const KBDLLHOOKSTRUCT);
+            if k.dwExtraInfo != crate::desktop::OWN_MARK as usize && !matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                HELD.fetch_and(!modifier(k.vkCode), Ordering::Relaxed);
+            }
+        }
         if code >= 0 && l != 0 && matches!(w as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
             let k = &*(l as *const KBDLLHOOKSTRUCT);
             let own = k.dwExtraInfo == crate::desktop::OWN_MARK as usize;
             if k.vkCode == 0x1B {
                 record_escape(own);
             } else if !by_ui_automation(k.vkCode, k.flags) && !speaking(k.vkCode, k.scanCode, &TALK.each_ref().map(|t| t.load(Ordering::Relaxed))) {
-                record(Kind::Keyboard, own);
+                if !own && modifier(k.vkCode) != 0 {
+                    HELD.fetch_or(modifier(k.vkCode), Ordering::Relaxed);
+                } else if !elsewhere(k.vkCode) {
+                    if !own {
+                        note(What::Key, k.flags & LLKHF_INJECTED != 0);
+                    }
+                    record(Kind::Keyboard, own);
+                }
             }
         }
         CallNextHookEx(std::ptr::null_mut(), code, w, l)
@@ -780,6 +829,17 @@ pub mod watch {
             // from a real keyboard, or any other key a program sends (a remote desktop)
             assert!(!super::by_ui_automation(0xB9, 0));
             assert!(!super::by_ui_automation(0x41, 0x10));
+        }
+
+        #[test]
+        fn a_modifier_alone_and_the_volume_are_not_taking_over() {
+            // Alt+Shift changes the keyboard's language
+            assert!((0xA0..=0xA5).all(|vk| super::modifier(vk) != 0));
+            assert!([0xAE, 0xB3, 0x14, 0xFF].into_iter().all(super::elsewhere));
+            // Tab, Return, a letter, F5 and the Windows key do something
+            for vk in [0x09, 0x0D, 0x41, 0x74, 0x5B, 0x5C] {
+                assert!(super::modifier(vk) == 0 && !super::elsewhere(vk), "{:#x}", vk);
+            }
         }
 
         #[test]

@@ -101,7 +101,13 @@ pub fn event(v: &Value) {
                 // why the planner was asked again, and what stopped the task
                 match kind {
                     "retry" => r["retry_why"] = json!(v["why"].as_str().map(cut_fault)),
-                    "stopping" => r["stopped_by"] = json!(v["why"].as_str().unwrap_or("")),
+                    "stopping" => {
+                        r["stopped_by"] = json!(v["why"].as_str().unwrap_or(""));
+                        // a click, a scroll or a key; never which key
+                        if let Some(by) = v["by"].as_str().filter(|b| !b.is_empty()) {
+                            r["input"] = json!(by);
+                        }
+                    }
                     _ => {}
                 }
             }

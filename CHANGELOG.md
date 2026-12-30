@@ -2,6 +2,17 @@
 
 What a person notices in each version. Every pull request that changes something for the person adds its line under “Unreleased”, and the same line in Russian at the same place in [CHANGELOG.ru.md](CHANGELOG.ru.md); `scripts/changelog.sh` does the rest.
 
+## Unreleased
+
+Figaro is no longer stopped by keys that do nothing, and waits its turn when another agent works on the screen.
+
+### Fixed
+
+- Shift, Ctrl or Alt pressed alone, a change of the keyboard's language, the volume and media keys and Caps Lock no longer stop Figaro's task. If you hold Ctrl or Shift, Figaro waits with its click until you let go. (Windows)
+- When another agent is using the screen at that moment, Figaro waits up to a minute for its turn instead of giving up the task.
+- The sounds of dictation no longer fall silent after Figaro has run for several days. (Mac)
+- A report about a problem now tells whether a click, a scroll or a key stopped the task, never which key.
+
 ## 0.4.36 - 2026-12-29
 
 Figaro shows you things right on the screen, asks before every risky step, and stops at once when you press Esc.
