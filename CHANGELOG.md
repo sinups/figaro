@@ -4,7 +4,16 @@ What a person notices in each version. Every pull request that changes something
 
 ## Unreleased
 
-Figaro is no longer stopped by keys that do nothing, and waits its turn when another agent works on the screen.
+Figaro is no longer stopped by keys that do nothing, and waits its turn when another agent works on the screen. Searches on a site and pages of the system settings open at once.
+
+### New
+
+- “Search YouTube for …”, “search for … on Google Maps” or “open the Wi-Fi settings” is done at once, without asking the AI: YouTube, Google, Yandex, GitHub, Wikipedia and Google Maps; Wi-Fi, Bluetooth, display, sound, battery and storage. In all five languages. (Mac and Windows)
+- “Open …” is understood in Spanish and French too without asking the AI.
+
+### Better
+
+- Figaro sees whether a switch in Windows' own settings is on or off, and turns it without guessing. (Windows)
 
 ### Fixed
 

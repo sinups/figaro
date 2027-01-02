@@ -197,7 +197,9 @@ fn state(e: &UIElement, role: &str) -> String {
         let rest = state_words(e.is_enabled().ok(), None, None);
         return range_words(v, min, max) + if rest.is_empty() { "" } else { ", " } + &rest;
     }
-    let toggled = (role == "AXCheckBox").then(|| e.get_pattern::<UITogglePattern>().ok()?.get_toggle_state().ok()).flatten().map(|t| t as i64);
+    // the switches of Windows' own Settings are listed as buttons that can be turned on and off
+    let turns = role == "AXCheckBox" || (role == "AXButton" && flag(e, UIProperty::IsTogglePatternAvailable));
+    let toggled = turns.then(|| e.get_pattern::<UITogglePattern>().ok()?.get_toggle_state().ok()).flatten().map(|t| t as i64);
     let selected = matches!(role, "AXRadioButton" | "AXTab" | "AXCell" | "AXRow").then(|| e.get_pattern::<UISelectionItemPattern>().ok()?.is_selected().ok()).flatten();
     state_words(e.is_enabled().ok(), toggled, selected)
 }
@@ -972,6 +974,23 @@ fn press_refused(code: i32) -> bool {
         0x8007_06BE, // RPC_S_CALL_FAILED
     ];
     !MAY_HAVE_WORKED.contains(&(code as u32))
+}
+
+/// The title of the browser window in front as it is told to a screen reader: Chrome says there
+/// that the window is private, and not in the title everybody sees.
+pub fn browser_title() -> Option<String> {
+    let mut ax = WinAx::new();
+    let ui = ax.ui().ok()?;
+    let window = ui.element_from_handle((crate::desktop::front_window() as isize).into()).ok()?;
+    let walker = ui.get_raw_view_walker().ok()?;
+    let mut kid = walker.get_first_child(&window).ok();
+    while let Some(k) = kid {
+        if k.get_classname().is_ok_and(|c| c == "BrowserRootView") {
+            return k.get_name().ok();
+        }
+        kid = walker.get_next_sibling(&k).ok();
+    }
+    None
 }
 
 /// The control under `pt` pressed through UI Automation, if it still has `role`. The

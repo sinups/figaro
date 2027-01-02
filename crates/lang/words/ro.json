@@ -140,6 +140,22 @@
  "launch.then": [
   "apoi"
  ],
+ "launch.search": ["caută", "cauta", "căutați", "căutare"],
+ "launch.on": ["pe", "în"],
+ "launch.for": ["după"],
+ "launch.act": ["deschide", "pornește", "porneste", "pune", "dă", "apasă", "trimite", "spune", "arată", "citește", "scrie", "salvează", "descarcă", "copiază", "cumpără", "comandă", "alege", "selectează", "redă", "găsește", "adaugă", "compară", "ascultă", "intră", "ia", "fă"],
+ "launch.choose": ["ultimul", "ultima", "ultimele", "primul", "prima", "cel", "cea", "cele", "cei", "recent", "recentă"],
+ "launch.product": ["documente", "poze", "fotografii", "știri", "imagini", "traducere", "muzică", "cărți", "contacte", "formulare"],
+ "launch.where": ["filă", "fila", "fereastră", "fereastra", "navigator", "istoric", "istoricul", "marcaje", "incognito", "canalul"],
+ "launch.not": ["nu", "fără", "decât"],
+ "launch.mine": ["meu", "mea", "mei", "mele", "nostru", "noastră", "noastre"],
+ "launch.private": ["privat"],
+ "launch.settings": ["setările", "setarile", "setări", "setari"],
+ "launch.settings_filler": ["de", "la", "pentru", "ale", "lui"],
+ "launch.settings.display": ["ecran", "ecranului", "ecranul", "afișaj", "afișajului"],
+ "launch.settings.sound": ["sunet", "sunetului", "sunetul"],
+ "launch.settings.battery": ["baterie", "bateriei", "bateria"],
+ "launch.settings.storage": ["stocare", "stocării"],
  "pilot.and": [
   "și"
  ],

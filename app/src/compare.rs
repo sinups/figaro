@@ -879,6 +879,8 @@ impl Desk {
             let state = match &i.look {
                 Look::Slider(v) => crate::engine::probes::range_words(*v, 0.0, 100.0),
                 Look::Popup(v) => v.clone(),
+                // as macOS and Windows tell it
+                Look::Switch(on) => if *on { "on" } else { "off" }.into(),
                 _ => String::new(),
             };
             json!({"n": n + 1, "role": i.role, "title": i.title, "state": state, "box_px": [r.x, r.y, r.x + r.w, r.y + r.h], "center_px": [r.x + r.w / 2.0, r.y + r.h / 2.0]})

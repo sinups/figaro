@@ -1604,8 +1604,10 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
     }
     #[cfg(target_os = "macos")]
     own_tab(|_| false);
-    // "open Calculator", "open youtube": one `open`, no model
-    if let Some(t) = crate::launch::quick(task).filter(|_| BACKGROUND.get().is_none() && !went_on && !crate::compare::on()) {
+    // "open Calculator", "open youtube", "search YouTube for lofi", "open Wi-Fi settings": one
+    // `open`, no model. In the background nothing comes in front of the person
+    let one_open = || crate::launch::quick(task).map(|t| (t, None)).or_else(|| crate::launch::direct(task, may_be_private).map(|(t, told)| (t, Some(told))));
+    if let Some((t, told)) = (BACKGROUND.get().is_none() && !went_on && !crate::compare::on()).then(one_open).flatten() {
         #[cfg(target_os = "macos")]
         let shown = matches!(&t, crate::launch::Target::Url(url, _) if shown_already(&t, url));
         #[cfg(not(target_os = "macos"))]
@@ -1614,9 +1616,11 @@ fn rounds_of(o: &Options, task: &str, left: Option<Left>) -> bool {
             Ok(s) => {
                 #[cfg(not(target_os = "windows"))]
                 if let (false, crate::launch::Target::Url(url, _)) = (shown, &t) {
-                    own_tab(|own| own.opened(url, memory::now()));
+                    if url.starts_with("http") {
+                        own_tab(|own| own.opened(url, memory::now()));
+                    }
                 }
-                (true, s)
+                (true, told.unwrap_or(s))
             }
             Err(e) => (false, trf!("Could not open it: {}", e)),
         };
@@ -5804,6 +5808,20 @@ fn sends_on_return(ax: &Value) -> bool {
     }
     let title = s("window_title");
     in_browser(ax) && title.split(|c: char| !c.is_alphanumeric()).any(|w| lang::words("pilot.messenger_pages").contains(&w))
+}
+
+/// Is the person perhaps in a private window of a browser? An address opened from outside goes
+/// to an ordinary window, and its words into the history. True also when nobody can tell.
+fn may_be_private() -> bool {
+    let Ok(f) = observe() else { return true };
+    if !in_browser(&f["ax"]) {
+        return false;
+    }
+    #[cfg(target_os = "windows")]
+    let told = crate::engine::windows::browser_title();
+    #[cfg(not(target_os = "windows"))]
+    let told = f["ax"]["window_title"].as_str().map(String::from);
+    !told.is_some_and(|t| crate::launch::tells_ordinary(&t))
 }
 
 pub(crate) fn in_browser(ax: &Value) -> bool {
