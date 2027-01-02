@@ -60,6 +60,7 @@ pub struct EnginePrefs {
     pub cursor_size: CursorSize,
     /// The octopus is heard.
     pub cursor_sounds: bool,
+    pub cursor_winter: bool,
     /// A small bubble beside the octopus says what it does (macOS). What it waits for and what
     /// went wrong it says in any case.
     pub cursor_words: bool,
@@ -102,6 +103,7 @@ impl Default for EnginePrefs {
             cursor_color: None,
             cursor_size: CursorSize::Medium,
             cursor_sounds: true,
+            cursor_winter: true,
             cursor_words: true,
             mode: Mode::Cursor,
             idle_min: 10,
@@ -143,6 +145,11 @@ impl EnginePrefs {
     pub fn color(&self) -> u32 {
         let written = self.cursor_color.as_deref().and_then(|c| c.strip_prefix('#')).filter(|c| c.len() == 6);
         written.and_then(|c| u32::from_str_radix(c, 16).ok()).unwrap_or(crate::overlay::octo::COLORS[0])
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn winter(&self) -> bool {
+        self.cursor_winter && crate::overlay::octo::festive(crate::usage::today())
     }
 
     /// Whether the plate lives on the screen: only when the person turned it on.

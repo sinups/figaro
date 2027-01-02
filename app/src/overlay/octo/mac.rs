@@ -31,6 +31,10 @@ pub mod seat {
         let _ = std::fs::write(file(), format!("{} {}\n", p.0, p.1));
     }
 
+    pub fn stamp() -> Option<std::time::SystemTime> {
+        std::fs::metadata(file()).ok()?.modified().ok()
+    }
+
     pub fn read() -> Option<Point> {
         let age = std::fs::metadata(file()).ok()?.modified().ok()?.elapsed().ok()?;
         (age < FRESH).then(|| std::fs::read_to_string(file()).ok()).flatten().and_then(|s| parse(&s))
@@ -80,8 +84,8 @@ impl Figure {
     }
 
     /// What the person chose.
-    pub fn set(&mut self, color: u32, sounds: bool) {
-        self.play.set(color, sounds);
+    pub fn set(&mut self, prefs: &crate::engine::prefs::EnginePrefs) {
+        self.play.set(prefs);
     }
 
     pub fn size(&self) -> f64 {

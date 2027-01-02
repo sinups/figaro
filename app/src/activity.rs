@@ -300,6 +300,7 @@ pub struct Activity {
     pub stopped: Option<(String, Instant)>,
     /// What it does, or has just done, without the mouse and the keys.
     pub does: Option<Does>,
+    pub ended: Option<Instant>,
 }
 
 /// Work that leaves no trace of a hand on the screen: files put in order, a program opened.
@@ -316,7 +317,7 @@ const DOES: Duration = Duration::from_millis(1500);
 
 impl Default for Activity {
     fn default() -> Self {
-        Activity { phase: Phase::Offline, phase_since: Instant::now(), runs: Vec::new(), last_click: None, shown: None, acted: false, waits: false, leaves: None, tasks: 0, speech: None, stopped: None, does: None }
+        Activity { phase: Phase::Offline, phase_since: Instant::now(), runs: Vec::new(), last_click: None, shown: None, acted: false, waits: false, leaves: None, tasks: 0, speech: None, stopped: None, does: None, ended: None }
     }
 }
 
@@ -344,6 +345,10 @@ impl Activity {
     }
 
     /// The agent has the screen: the menu bar says “Esc to stop”.
+    pub fn fulfilled(&self) -> Option<Instant> {
+        self.ended.filter(|t| self.phase == Phase::Done && *t == self.phase_since && !self.in_control())
+    }
+
     pub fn in_control(&self) -> bool {
         self.phase != Phase::Offline && self.stopped.is_none() && (self.tasks > 0 || matches!(self.phase, Phase::Looking | Phase::Thinking | Phase::Working))
     }
@@ -441,6 +446,7 @@ impl Activity {
                 if self.tasks == 0 && self.stopped.is_none() && v["well"] == true {
                     // “Done” is news now: after the last step the model looked and thought on
                     (self.phase, self.phase_since) = (Phase::Done, Instant::now());
+                    self.ended = Some(self.phase_since);
                 }
                 // a task that ended without a run (no steps) leaves nothing to think about
                 if self.tasks == 0 && matches!(self.phase, Phase::Looking | Phase::Thinking) {

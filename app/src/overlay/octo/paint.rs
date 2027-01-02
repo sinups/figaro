@@ -1,10 +1,14 @@
 //! What is given to the shader: the same numbers on both systems. `metal` draws them on a Mac
 //! (`octo.metal`), `dx` on Windows (`octo.wgsl`). The two shaders show the same: change both.
 
+use super::hat::{self, DRAWN};
+use super::snow;
 use super::sim::{Octopus, Sign, ARMS, JOINTS};
+use super::think::{Thought, RIND};
 
 /// Signs in one frame, at most.
 pub const MARKS: usize = 80;
+const FLAKE: f32 = 8.0;
 
 /// Its three colours, all from the one the person chooses.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -39,6 +43,16 @@ pub struct Body {
     colors: [[f32; 4]; 3],
     arms: [[f32; 4]; ARMS],
     joints: [[f32; 4]; ARMS * JOINTS],
+    brim: [f32; 4],
+    crown: [f32; 4],
+    aside: [f32; 4],
+    felt: [f32; 4],
+    links: [[f32; 4]; DRAWN],
+    fruit: [f32; 4],
+    skin: [f32; 4],
+    rind: [[f32; 4]; RIND],
+    slice: [f32; 4],
+    wedge: [f32; 4],
 }
 
 #[repr(C)]
@@ -80,26 +94,54 @@ pub fn scene(o: &Octopus, paint: &Paint, view: View, w: f32, h: f32) -> (Body, V
         colors: [paint.base, paint.pale, paint.dark].map(four),
         arms: o.thick,
         joints: [[0.0; 4]; ARMS * JOINTS],
+        brim: [0.0; 4],
+        crown: [0.0; 4],
+        aside: [0.0; 4],
+        felt: [0.0; 4],
+        links: [[0.0; 4]; DRAWN],
+        fruit: [0.0; 4],
+        skin: [0.0; 4],
+        rind: [[0.0; 4]; RIND],
+        slice: [0.0; 4],
+        wedge: [0.0; 4],
     };
+    if let Some(f) = look.busy.and_then(|m| m.orange()) {
+        let space = |p: [f32; 3], r: f32| with(super::sim::plane(p[0], p[1], p[2]), r);
+        b.fruit = space(f.at, f.size);
+        b.skin = [f.bare, f.spin, 1.0, 0.0];
+        b.slice = space([f.slice[0], f.slice[1], f.slice[2]], f.slice[3]);
+        b.wedge = [f.left, f.tilt, 0.0, 0.0];
+        b.rind = f.rind.map(|p| space([p[0], p[1], p[2]], p[3]));
+    }
+    if let Some(hat) = &o.hat {
+        b.brim = with(hat.brim, hat.wide);
+        b.crown = with(hat.up, hat::FUR);
+        b.aside = with(hat.right, hat::BALL);
+        b.felt = with(hat::RED, 1.0);
+        b.look[2] = o.white();
+        b.links = hat.drawn();
+    }
+    let over = look.busy.is_some_and(|m| m.thought != Thought::Meditate);
+    let rise = if o.hat.is_some() && over { hat::RISE } else { 0.0 };
     for (to, j) in b.joints.iter_mut().zip(o.joints.iter().flatten()) {
         *to = four(*j);
     }
     let mut marks: Vec<Mark> = Vec::new();
-    if let Some(t) = look.busy {
-        // six dots go round over its head, each fainter than the one before
-        let c = px((o.pos.0, o.pos.1 - 3.35 * o.unit()));
-        for k in 0..6 {
-            let a = (k as f32 / 6.0 - t).fract() * std::f32::consts::TAU;
-            let p = [c[0] + a.sin() * unit * 0.36, c[1] + a.cos() * unit * 0.36];
-            marks.push(Mark { at: [p[0], p[1], unit * 0.12, 0.0], color: with(paint.base, 1.0 - k as f32 * 0.14), more: [5.0, 0.0, 0.0, 0.0] });
+    for d in look.busy.map_or(Vec::new(), |m| m.dots()) {
+        let p = px((o.pos.0 + f64::from(d.x) * o.unit(), o.pos.1 - f64::from(d.y + rise) * o.unit()));
+        let mut mark = |size: f32, color| marks.push(Mark { at: [p[0], p[1], size * unit, 0.0], color: with(color, d.alpha), more: [5.0, 0.0, 0.0, 0.0] });
+        if d.rimmed {
+            mark(d.size + 0.045, paint.dark);
         }
+        mark(d.size, if d.rimmed { paint.pale } else { paint.base });
     }
+    let above = if o.hat.is_some() { hat::RISE * 0.9 } else { 0.0 };
     if let Some(t) = look.sheets {
         for k in 0..3 {
             let a = (t + k as f32 / 3.0).fract();
             // over in a high bow, back in a low one
             let (x, high) = if a < 0.6 { (a / 0.6, 1.3) } else { ((1.0 - a) / 0.4, 0.35) };
-            let p = px((o.pos.0 + (f64::from(x) * 2.0 - 1.0) * 1.5 * o.unit(), o.pos.1 - (2.3 + high * 4.0 * f64::from(x * (1.0 - x))) * o.unit()));
+            let p = px((o.pos.0 + (f64::from(x) * 2.0 - 1.0) * 1.5 * o.unit(), o.pos.1 - (2.3 + f64::from(above) + high * 4.0 * f64::from(x * (1.0 - x))) * o.unit()));
             let turn = (x - 0.5) * 1.1;
             let mut mark = |dx: f32, dy: f32, size: f32, color, kind| {
                 let (s, c) = turn.sin_cos();
@@ -130,8 +172,22 @@ pub fn scene(o: &Octopus, paint: &Paint, view: View, w: f32, h: f32) -> (Body, V
         }
         marks.push(Mark { at: [p[0], p[1], size, turn], color: with(color, fade.min(1.0)), more: [kind, age, unit * 0.12, 0.0] });
     }
+    if let Some((snow, at)) = o.snow() {
+        let (behind, before): (Vec<_>, Vec<_>) = snow.flakes().filter(|f| f.alpha > 0.01).partition(|f| f.behind);
+        let flake = |f: snow::Flake| {
+            let p = px((at.0 + f64::from(f.x) * o.unit(), at.1 - f64::from(f.y) * o.unit()));
+            Mark { at: [p[0], p[1], (f.size * unit).max(1.2), f.turn], color: [1.0, 1.0, 1.0, f.alpha], more: [FLAKE, 0.0, f.blur, f32::from(u8::from(f.behind))] }
+        };
+        marks.splice(0..0, behind.into_iter().map(flake));
+        marks.extend(before.into_iter().map(flake));
+    }
     marks.truncate(MARKS);
     (b, marks)
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn behind(marks: &[Mark]) -> usize {
+    marks.iter().take_while(|m| m.more[3] > 0.5).count()
 }
 
 /// A square of the picture this many pixels wide has a list of its own.
@@ -147,7 +203,7 @@ pub struct Tile {
     arms: [u32; 2],
     shade: [u32; 2],
     signs: [u32; 3],
-    /// 1 the head, 2 the shadow of it.
+    /// 1 the head, 2 the shadow of it, 4 the hat, 8 the orange.
     body: u32,
     /// Between what depths the arms and the head are.
     near: f32,
@@ -209,6 +265,16 @@ pub fn tiles(b: &Body, marks: &[Mark]) -> Vec<Tile> {
         t.body |= 1;
         (t.near, t.far) = (t.near.min(deep(&mid) - HEAD - 0.2), t.far.max(deep(&mid) + HEAD + 0.2));
     });
+    for (parts, bit) in [(worn(b), 4), (held(b), 8)] {
+        for p in &parts {
+            let r = p[3] + 0.2;
+            let c = px(flat(p), 0.0, 0.0);
+            put(c, c, r * unit, &mut |t| {
+                t.body |= bit;
+                (t.near, t.far) = (t.near.min(deep(p) - r - 0.05), t.far.max(deep(p) + r + 0.05));
+            });
+        }
+    }
     let c = px([0.0, 0.12], sx, sy);
     put(c, c, 1.25 * (1.0 + (0.5 + lift * 0.35) / 0.8) * unit, &mut |t| t.body |= 2);
     for (k, m) in marks.iter().enumerate() {
@@ -216,6 +282,21 @@ pub fn tiles(b: &Body, marks: &[Mark]) -> Vec<Tile> {
         put(c, c, m.at[2] * 1.415, &mut |t| t.signs[k / 32] |= 1 << (k % 32));
     }
     all
+}
+
+fn worn(b: &Body) -> Vec<[f32; 4]> {
+    if b.felt[3] == 0.0 {
+        return Vec::new();
+    }
+    let last = b.links[DRAWN - 1];
+    let brim = [b.brim[0], b.brim[1], b.brim[2], b.brim[3] + b.crown[3]];
+    let ball = [last[0], last[1], last[2], b.aside[3]];
+    b.links.into_iter().chain([brim, ball]).collect()
+}
+
+fn held(b: &Body) -> Vec<[f32; 4]> {
+    let strip = b.rind.into_iter().filter(|p| p[3] > 0.005);
+    strip.chain([b.fruit, b.slice].into_iter().filter(|p| p[3] > 0.01)).collect()
 }
 
 /// The part of the picture the body, the arms and their shadow can be in: left, top, width,
@@ -233,6 +314,10 @@ pub fn bounds(b: &Body) -> [u32; 4] {
     for (x, y) in b.joints.iter().map(flat) {
         take(x, y, 0.6, 0.6);
         take(x + sx, y + sy, soft, soft);
+    }
+    for p in worn(b).iter().chain(&held(b)) {
+        let (x, y) = flat(p);
+        take(x, y, p[3] + 0.15, p[3] + 0.15);
     }
     let mid = [0, 1, 2].map(|k| b.turn[k][1] * 0.65 + if k == 1 { 0.55 + lift } else { 0.0 });
     let (x, y) = flat(&[mid[0], mid[1], mid[2], 0.0]);

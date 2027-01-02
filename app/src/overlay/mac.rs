@@ -315,6 +315,7 @@ struct Overlay {
     octopus: bool,
     /// Where the other process was told that it sits, and when.
     seat: Option<(octo::sim::Point, Instant)>,
+    stamp: Option<std::time::SystemTime>,
     figure: Option<octo::mac::Figure>,
     /// How big the person wants it, and whether it says what it does.
     size: f64,
@@ -426,7 +427,7 @@ impl Overlay {
         let m = pointer();
         flight::set_place(Some(m));
         let glide = Glide::at(m);
-        Overlay { window, level, octopus: false, seat: None, figure: None, size: 92.0, words: true, unseen: None, beside: None, bubble: false, loud: false, glad: None, tail, broken: false, canvas, pill, dot, dots, label, glide, frame: Frame::new(mtm, level), shown: false, moved: (m, None), drawn: None, text: None }
+        Overlay { window, level, octopus: false, seat: None, stamp: None, figure: None, size: 92.0, words: true, unseen: None, beside: None, bubble: false, loud: false, glad: None, tail, broken: false, canvas, pill, dot, dots, label, glide, frame: Frame::new(mtm, level), shown: false, moved: (m, None), drawn: None, text: None }
     }
 
     fn hide(&mut self) {
@@ -462,12 +463,15 @@ impl Overlay {
         self.octopus = !self.broken && (prefs.cursor == CursorLook::Octopus || OCTOPUS.load(Ordering::Relaxed));
         (self.size, self.words) = (prefs.cursor_size.points(), prefs.cursor_words);
         flight::set_swift(self.octopus);
+        if !self.octopus {
+            octo::no_snow();
+        }
         if self.figure.as_ref().is_some_and(|f| f.size() != self.size) {
             // the new one sits down where this one was
             self.drop_figure();
         }
         match &mut self.figure {
-            Some(f) if self.octopus => f.set(prefs.color(), prefs.cursor_sounds),
+            Some(f) if self.octopus => f.set(prefs),
             Some(f) => f.hide(),
             None => {}
         }
@@ -490,13 +494,17 @@ impl Overlay {
             return false;
         };
         let prefs = EnginePrefs::load();
-        figure.set(prefs.color(), prefs.cursor_sounds);
+        figure.set(&prefs);
         true
     }
 
     /// The octopus in place of the drop; false: it is not chosen, or cannot be drawn.
     fn figure(&mut self, mtm: MainThreadMarker, step: Option<octo::Step>, v: &Visual) -> bool {
         let (true, Some(step)) = (self.octopus, step) else { return false };
+        let mut step = step;
+        if step.act == octo::sim::Act::Done && self.stamp.is_some() && octo::mac::seat::stamp() != self.stamp {
+            step.called = false;
+        }
         if self.figure.as_ref().map_or(!step.called, |f| f.gone(&step)) {
             if step.says && !step.called && v.label.is_some() {
                 // the other one is at work: here are only the words the person says to it
@@ -587,6 +595,7 @@ impl Overlay {
         if self.seat.is_none_or(|(at, t)| at != p || t.elapsed() > octo::mac::seat::AGAIN) {
             self.seat = Some((p, Instant::now()));
             octo::mac::seat::write(p);
+            self.stamp = octo::mac::seat::stamp();
         }
     }
 
@@ -598,7 +607,7 @@ impl Overlay {
         // on the main screen it stays whole; the others are not measured here
         let main = (0.0..w).contains(&p.0) && (0.0..h).contains(&p.1);
         let keep = |x: f64| if main { x.min(w - wide - 8.0).max(8.0) } else { x };
-        let over = p.1 - (if thinks { 4.1 } else { 3.2 }) * u - tall - 5.0;
+        let over = p.1 - (if thinks { 4.35 } else { 3.2 }) * u - tall - 5.0;
         let level = p.1 - 1.3 * u - tall / 2.0;
         let all = [
             (keep(p.0 - wide * 0.62), over),

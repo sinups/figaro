@@ -106,9 +106,10 @@ pub struct Work {
     pub done: bool,
     /// It works, or has just worked, without the mouse and the keys; on files (true) or not.
     pub does: Option<bool>,
+    pub fulfilled: Option<Instant>,
 }
 
-pub static WORK: Mutex<Work> = Mutex::new(Work { busy: false, out: false, asks: false, at: None, end: None, since: None, done: false, does: None });
+pub static WORK: Mutex<Work> = Mutex::new(Work { busy: false, out: false, asks: false, at: None, end: None, since: None, done: false, does: None, fulfilled: None });
 
 /// The task that goes on, as the pilot tells of it.
 static GOING: Mutex<Option<crate::pilot::Going>> = Mutex::new(None);

@@ -218,7 +218,7 @@ pub fn work(act: &Activity) -> hand::Work {
         _ => None,
     };
     let done = act.phase == Phase::Done && end.is_some();
-    hand::Work { busy, out: cursor_out(act), asks: busy && act.waits, at: act.shown.as_ref().and_then(|s| s.place()), since: end.is_some().then_some(since), end, done, does: act.doing().map(|d| d.files) }
+    hand::Work { busy, out: cursor_out(act), asks: busy && act.waits, at: act.shown.as_ref().and_then(|s| s.place()), since: end.is_some().then_some(since), end, done, does: act.doing().map(|d| d.files), fulfilled: act.fulfilled() }
 }
 
 /// One figure at a time. The agent's cursor shows only the work itself and its short “Done”;
@@ -242,9 +242,13 @@ impl Yields {
     }
 }
 
+pub fn done_hold(act: &Activity) -> Duration {
+    if octo::snows() && act.fulfilled().is_some() { octo::SNOW } else { DONE_HOLD }
+}
+
 /// The short “Done” after the work.
 fn says_done(act: &Activity) -> bool {
-    !act.in_control() && act.phase == Phase::Done && act.phase_since.elapsed() < DONE_HOLD
+    !act.in_control() && act.phase == Phase::Done && act.phase_since.elapsed() < done_hold(act)
 }
 
 /// Where the agent's cursor is while a task goes on; None: with the system pointer.
@@ -254,7 +258,7 @@ pub fn away(act: &Activity) -> Option<(f64, f64)> {
         // next to the pointer, where the person looks
         _ if act.leaves.is_some() => false,
         Phase::Working | Phase::Looking | Phase::Thinking => true,
-        Phase::Done => act.phase_since.elapsed() < DONE_HOLD,
+        Phase::Done => act.phase_since.elapsed() < done_hold(act),
         Phase::Error => act.phase_since.elapsed() < ERROR_HOLD,
         Phase::Idle | Phase::Paused | Phase::Offline => false,
     };

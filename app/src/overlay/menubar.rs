@@ -447,7 +447,10 @@ impl MenuBar {
         let Some(v) = &self.face else { return };
         let calm = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
         let mood = self.shown.as_ref().map_or(Dots::Ready, |s| s.look);
-        let small = self.small.get_or_insert_with(|| Small::new(crate::engine::prefs::EnginePrefs::load().color()));
+        let small = self.small.get_or_insert_with(|| {
+            let prefs = crate::engine::prefs::EnginePrefs::load();
+            Small::new(prefs.color(), prefs.winter())
+        });
         if let Some(s) = small {
             let scale = v.window().map_or(2.0, |w| w.backingScaleFactor().max(1.0));
             v.setImage(s.next(mood, self.level, calm, scale).and_then(|p| super::mac::square(p, Small::SIDE)).as_deref());

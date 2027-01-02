@@ -52,8 +52,8 @@ impl Figure {
     }
 
     /// What the person chose.
-    pub fn set(&mut self, color: u32, sounds: bool) {
-        self.play.set(color, sounds);
+    pub fn set(&mut self, prefs: &crate::engine::prefs::EnginePrefs) {
+        self.play.set(prefs);
     }
 
     /// Shows it to recorders or hides it from them.

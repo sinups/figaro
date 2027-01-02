@@ -243,12 +243,13 @@ impl Overlay {
         }
         if !self.octopus {
             self.figure = None;
+            octo::no_snow();
             // the pointer goes by itself again
             flight::set_place(None);
         } else if self.figure.as_ref().is_some_and(|f| f.size() != self.size(prefs)) {
             self.figure = None;
         } else if let Some(f) = &mut self.figure {
-            f.set(prefs.color(), prefs.cursor_sounds);
+            f.set(prefs);
         }
         flight::set_swift(self.octopus);
     }
@@ -257,7 +258,7 @@ impl Overlay {
         let prefs = EnginePrefs::load();
         self.figure = octo::win::Figure::new(self.filmed, self.size(&prefs));
         match &mut self.figure {
-            Some(f) => f.set(prefs.color(), prefs.cursor_sounds),
+            Some(f) => f.set(&prefs),
             None => self.no_figure(),
         }
     }
@@ -438,7 +439,7 @@ pub fn demo() -> i32 {
     let Some(mut figure) = octo::win::Figure::new(true, EnginePrefs::load().cursor_size.points() * dpi) else { return 1 };
     println!("ready in {} ms", began.elapsed().as_millis());
     let prefs = EnginePrefs::load();
-    figure.set(prefs.color(), prefs.cursor_sounds);
+    figure.set(&prefs);
     let side = (28.0 * dpi) as usize;
     let targets: Vec<Layered> = demo.spots.iter().filter_map(|(x, y)| {
         let mut w = Layered::new(true).ok()?;

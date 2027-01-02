@@ -339,6 +339,12 @@ fn when(at: i64) -> String {
     format!("{} {:02}:{:02}", day, tm.tm_hour, tm.tm_min)
 }
 
+pub fn today() -> (i32, usize) {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |t| t.as_secs() as i64);
+    let (day, month, ..) = calendar(now);
+    (day, month)
+}
+
 /// The day, the month from 0, the hour and the minute by the clock of this computer.
 #[cfg(unix)]
 fn calendar(at: i64) -> (i32, usize, i32, i32) {

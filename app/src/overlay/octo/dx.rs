@@ -39,19 +39,19 @@ impl Painter {
         let card = ask(false).or_else(|_| ask(true)).map_err(|e| e.to_string())?;
         let (device, queue) = pollster::block_on(card.request_device(&Default::default())).map_err(|e| e.to_string())?;
         let code = device.create_shader_module(wgpu::ShaderModuleDescriptor { label: None, source: wgpu::ShaderSource::Wgsl(include_str!("octo.wgsl").into()) });
-        let pipe = |v: &str, f: &str, over: bool| {
+        let pipe = |v: &str, f: &str, strip: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: None,
                 layout: None,
                 vertex: wgpu::VertexState { module: &code, entry_point: Some(v), compilation_options: Default::default(), buffers: &[] },
-                primitive: wgpu::PrimitiveState { topology: if over { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList }, ..Default::default() },
+                primitive: wgpu::PrimitiveState { topology: if strip { wgpu::PrimitiveTopology::TriangleStrip } else { wgpu::PrimitiveTopology::TriangleList }, ..Default::default() },
                 depth_stencil: None,
                 multisample: Default::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &code,
                     entry_point: Some(f),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: over.then_some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
+                    targets: &[Some(wgpu::ColorTargetState { format: FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })],
                 }),
                 multiview_mask: None,
                 cache: None,
@@ -64,6 +64,14 @@ impl Painter {
         let group = |p: &wgpu::RenderPipeline, entries: &[wgpu::BindGroupEntry]| device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout: &p.get_bind_group_layout(0), entries });
         let groups = [group(&body, &[one(0)]), group(&signs, &[one(0), one(1)])];
         Ok(Painter { device, queue, body, signs, numbers, groups, room: None })
+    }
+
+    fn signs(&self, pass: &mut wgpu::RenderPass, some: std::ops::Range<usize>) {
+        if !some.is_empty() {
+            pass.set_pipeline(&self.signs);
+            pass.set_bind_group(0, &self.groups[1], &[]);
+            pass.draw(0..4, some.start as u32..some.end as u32);
+        }
     }
 
     /// A picture of the part `w` × `h` points: its size in pixels and the pixels, red first,
@@ -100,6 +108,8 @@ impl Painter {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment { view: &to, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store } })],
                 ..Default::default()
             });
+            let behind = paint::behind(&marks);
+            self.signs(&mut pass, 0..behind);
             let [x, y, w, h] = paint::bounds(&b);
             if w > 0 && h > 0 {
                 pass.set_scissor_rect(x, y, w, h);
@@ -108,11 +118,7 @@ impl Painter {
                 pass.draw(0..3, 0..1);
                 pass.set_scissor_rect(0, 0, size.0, size.1);
             }
-            if !marks.is_empty() {
-                pass.set_pipeline(&self.signs);
-                pass.set_bind_group(0, &self.groups[1], &[]);
-                pass.draw(0..4, 0..marks.len() as u32);
-            }
+            self.signs(&mut pass, behind..marks.len());
         }
         enc.copy_texture_to_buffer(room.texture.as_image_copy(), wgpu::TexelCopyBufferInfo { buffer: &room.read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(step), rows_per_image: None } }, whole);
         self.queue.submit([enc.finish()]);

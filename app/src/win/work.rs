@@ -220,6 +220,9 @@ impl Page {
         if rows.row(ui, Row::new(Lead::Icon(Icon::Volume), tr!("Sounds of the octopus"), tr!("A click, a tap of the keys, a bell when it is done"), Tail::Switch(self.prefs.cursor_sounds)), (false, false)).row {
             self.prefs(|p| p.cursor_sounds = !p.cursor_sounds);
         }
+        if rows.row(ui, Row::new(Lead::Icon(Icon::Clock), tr!("Winter look"), tr!("A hat, an orange and snow, from 15 December to 14 January"), Tail::Switch(self.prefs.cursor_winter)), (false, false)).row {
+            self.prefs(|p| p.cursor_winter = !p.cursor_winter);
+        }
     }
 
     /// The colour and the size of the octopus.
@@ -359,7 +362,7 @@ impl Page {
         if rows.row(ui, Row::new(Lead::Icon(Icon::Update), tr!("Back to the usual settings"), note, Tail::Button(word)), (false, true)).row {
             self.sure = !self.sure;
             if !self.sure {
-                self.prefs(|p| *p = EnginePrefs { mode: p.mode, cursor: p.cursor, cursor_color: p.cursor_color.take(), cursor_sounds: p.cursor_sounds, ..Default::default() });
+                self.prefs(|p| *p = EnginePrefs { mode: p.mode, cursor: p.cursor, cursor_color: p.cursor_color.take(), cursor_sounds: p.cursor_sounds, cursor_winter: p.cursor_winter, ..Default::default() });
                 engine.renew();
             }
         }
