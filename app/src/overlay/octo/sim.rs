@@ -6,6 +6,7 @@
 //! space, in units of `unit()` points, with the second axis up and the third to the viewer.
 
 use crate::engine::protocol::How;
+use super::think::{Muse, Thought, LASTS, THOUGHTS};
 use crate::overlay::flight;
 use std::f32::consts::{PI, TAU};
 
@@ -156,7 +157,7 @@ enum Pose {
     Sit,
     Crawl,
     Jet,
-    Wave,
+    Thinks(Thought),
     Hail,
     Listen,
     /// Up with the arms: spoken to or stopped at work.
@@ -234,6 +235,8 @@ pub struct Octopus {
     stamp: f32,
     blink: f32,
     beat: u32,
+    thought: Thought,
+    mused: Option<f32>,
     pub sparks: Vec<Spark>,
     pub sounds: Vec<Sound>,
     seed: u32,
@@ -248,8 +251,7 @@ pub struct Look {
     pub mouth: f32,
     pub ball: f32,
     pub eyes: (f32, f32),
-    /// The dots that go round over its head: how far they are; None: it does not think.
-    pub busy: Option<f32>,
+    pub busy: Option<Muse>,
     /// How many throws of the sheets there were.
     pub sheets: Option<f32>,
 }
@@ -339,6 +341,8 @@ impl Octopus {
             stamp: 0.0,
             blink: 2.0,
             beat: 0,
+            thought: Thought::Wiggle,
+            mused: None,
             sparks: Vec::new(),
             sounds: Vec::new(),
             seed: 0x9E37_79B9,
@@ -366,9 +370,21 @@ impl Octopus {
             mouth: self.mouth.now,
             ball: self.ball.now,
             eyes: (self.look[0].now, self.look[1].now),
-            busy: (self.act == Act::Think && self.flight.is_none() && self.t - self.since > PAUSE).then_some(self.t * 1.3),
+            busy: self.muse().filter(|_| self.act == Act::Think && self.flight.is_none()),
             sheets: (self.act == Act::Work(true)).then_some((self.t - self.since) / THROW),
         }
+    }
+
+    pub fn vary(&mut self, by: u32) {
+        self.seed = (self.seed ^ by).max(1);
+    }
+
+    pub fn think_of(&mut self, thought: Thought) {
+        (self.thought, self.mused) = (thought, Some(self.t));
+    }
+
+    fn muse(&self) -> Option<Muse> {
+        self.mused.map(|from| Muse { thought: self.thought, age: self.t - from, lift: self.lift.now })
     }
 
     /// Where it sits, or will once it has landed.
@@ -520,6 +536,7 @@ impl Octopus {
         self.act = act;
         self.since = self.t;
         self.beat = 0;
+        self.mused = None;
         self.arms = [None; ARMS];
         self.follow = false;
         self.turn = 0.0;
@@ -742,7 +759,7 @@ impl Octopus {
             }
             Act::Think if age < PAUSE => self.pose = Pose::Sit,
             Act::Think => {
-                self.pose = Pose::Wave;
+                self.think(i.calm);
                 if self.beats(age - PAUSE, 0.52) && self.beat <= 3 {
                     self.sounds.push(Sound::Bloop);
                 }
@@ -864,6 +881,20 @@ impl Octopus {
         }
     }
 
+    fn think(&mut self, calm: bool) {
+        if self.mused.is_none_or(|from| self.t - from >= LASTS) {
+            let others = THOUGHTS.into_iter().filter(|t| *t != self.thought).collect::<Vec<_>>();
+            let next = others[(self.rnd() * others.len() as f32) as usize % others.len()];
+            self.think_of(if calm { Thought::Wiggle } else { next });
+        }
+        let Some(muse) = self.muse() else { return };
+        let b = muse.bearing();
+        self.pose = Pose::Thinks(muse.thought);
+        (self.tilt[0].to, self.tilt[1].to) = (b.lean[0], b.lean[1]);
+        (self.yaw.to, self.lift.to) = (b.yaw, b.lift);
+        (self.mouth.to, self.lid.to) = (0.0, b.lid);
+    }
+
     /// A horn of its own, once: the person looks elsewhere.
     fn toot(&mut self, age: f32) {
         self.mouth.to = if age < 0.34 { 1.9 } else { 0.0 };
@@ -978,6 +1009,7 @@ impl Octopus {
             (None, Some(_)) => (self.dir.0 * 4.0, self.dir.1 * 3.0),
             // at the person
             _ if matches!(self.act, Act::Listen | Act::Heard | Act::Missed | Act::Halt | Act::Tell) => (0.0, 0.8),
+            _ if self.act == Act::Think && self.mused.is_some() => self.muse().map_or((0.0, 0.0), |m| m.bearing().gaze),
             _ => ((self.t * 0.7).sin() * 0.8, -0.6),
         };
         self.look[0].to = (at.0 * 0.13).clamp(-0.55, 0.55) - self.yaw.now * 0.5;
@@ -1052,6 +1084,10 @@ impl Octopus {
             let l = 0.1 + 2.35 * s * (1.0 - 0.12 * q.abs());
             return plane(o[0] - dx * l - dy * wide, y - dy * l + dx * wide, 0.1 + (n * 2.4).cos() * 0.3);
         }
+        let muse = self.muse().filter(|m| self.pose == Pose::Thinks(m.thought));
+        if let Some([x, y, d]) = muse.and_then(|m| m.led(arm, s)) {
+            return plane(x, y + up * 0.9 * CAM.0, d);
+        }
         let place = |v: V3, turned: bool| {
             let z = if turned { mul(m, v) } else { v };
             [z[0], z[1] + PIVOT + up * 0.9, z[2]]
@@ -1087,7 +1123,7 @@ impl Octopus {
         let mut y = 0.3 * (1.0 - s).powi(2) + lay + curl * (0.85 + 0.25 * (slow * 0.8).sin()) * tip * tip;
         match self.pose {
             Pose::Crawl => y += (t * 13.0 + n * 2.4).sin().max(0.0) * 0.35 * s,
-            Pose::Wave => y += (t * 3.4 + n * 2.355).sin().max(0.0).powi(2) * 1.25 * s * s,
+            Pose::Thinks(Thought::Wiggle) => y += (t * 3.4 + n * 2.355).sin().max(0.0).powi(2) * 1.25 * s * s,
             // one arm up, waving to the person
             Pose::Hail if arm == 5 => {
                 y += 2.5 * s;
@@ -1116,6 +1152,7 @@ impl Octopus {
             }
             _ => {}
         }
+        y += muse.map_or(0.0, |m| m.raised(arm, s));
         y += self.stamp * s * if front { 0.8 } else { 1.7 };
         r -= self.stamp * s * 0.25;
         place([a.sin() * r, y - PIVOT, a.cos() * r], self.follow)
@@ -1281,6 +1318,47 @@ mod tests {
         let g = (300.0, 200.0);
         run(&mut o, &told(Act::Wait, Some(g), 0), 1.0);
         assert!(o.miss(g) < 1.0 && !o.covers(g) && o.pos == o.seat(), "{}", o.miss(g));
+    }
+
+    #[test]
+    fn it_does_not_think_the_same_way_twice_in_a_row() {
+        let mut o = Octopus::new((800.0, 500.0), 92.0);
+        let mut seen = Vec::new();
+        for n in 0..40 {
+            run(&mut o, &told(Act::Think, None, 0), 1.0);
+            seen.push(o.thought);
+            assert!(o.look().busy.is_some());
+            run(&mut o, &told(if n % 2 == 0 { Act::Rest } else { Act::Key }, None, 0), 0.1);
+            assert!(o.look().busy.is_none());
+        }
+        assert!(seen.windows(2).all(|w| w[0] != w[1]));
+        assert!(THOUGHTS.iter().all(|t| seen.contains(t)), "{:?}", seen);
+    }
+
+    #[test]
+    fn a_long_thought_changes_and_leaves_nothing_behind() {
+        let mut o = Octopus::new((800.0, 500.0), 92.0);
+        run(&mut o, &told(Act::Think, None, 0), 1.0);
+        let first = o.thought;
+        run(&mut o, &told(Act::Think, None, 0), LASTS);
+        assert!(o.thought != first && o.pos == (800.0, 500.0));
+        for thought in THOUGHTS {
+            run(&mut o, &told(Act::Think, None, 0), 0.7);
+            o.think_of(thought);
+            run(&mut o, &told(Act::Think, None, 0), 1.5);
+            assert_eq!(o.pose, Pose::Thinks(thought));
+            run(&mut o, &told(Act::Rest, None, 0), 0.8);
+            assert!(o.pose == Pose::Sit && o.lift.now.abs() < 0.01 && o.mouth.now < 0.01 && o.tilt.iter().all(|t| t.now.abs() < 0.01), "{:?}", thought);
+        }
+    }
+
+    #[test]
+    fn with_less_motion_it_thinks_in_the_plain_way() {
+        let mut o = Octopus::new((800.0, 500.0), 92.0);
+        for _ in 0..10 {
+            run(&mut o, &Input { calm: true, ..told(Act::Think, None, 0) }, 2.0);
+            assert_eq!(o.thought, Thought::Wiggle);
+        }
     }
 
     #[test]

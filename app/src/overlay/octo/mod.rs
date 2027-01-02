@@ -16,6 +16,7 @@ mod metal;
 pub mod paint;
 pub mod sim;
 mod sound;
+pub mod think;
 #[cfg(target_os = "windows")]
 pub mod win;
 
@@ -33,6 +34,7 @@ pub use metal::drawable;
 use metal::Painter;
 use paint::{Paint, View};
 use sim::{Act, Input, Octopus, Point};
+use think::{Thought, THOUGHTS};
 use sound::Sounds;
 use std::time::{Duration, Instant};
 
@@ -365,6 +367,9 @@ impl Play {
             let beside = if n.pointer.0 + 6.0 * u < s.x1 { 3.0 * u } else { -3.0 * u };
             Octopus::new((keep(n.pointer.0 + beside, s.x0 + 2.3 * u, s.x1 - 2.3 * u), keep(n.pointer.1 + 0.5 * u, s.y0 + 2.9 * u, s.y1 - 1.3 * u)), size)
         });
+        if new {
+            body.vary(chance());
+        }
         body.step(dt, &input);
         if let Some(g) = goal.filter(|_| pressed && self.misses.len() < 100) {
             self.misses.push(body.miss(g));
@@ -378,6 +383,10 @@ impl Play {
         let side = (2.0 * sim::ROOM * size / 4.4).ceil();
         (body, ((body.pos.0 - side / 2.0).floor(), (body.pos.1 - side / 2.0).floor()))
     }
+}
+
+fn chance() -> u32 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |t| t.subsec_nanos())
 }
 
 /// `--cursor-demo octopus`: what the agent would do, with nothing pressed: it goes from target
@@ -457,11 +466,11 @@ impl Demo {
 /// It reaches for a button `at` in a picture of `size` points: for the settings and for looking
 /// at it without a window.
 pub fn picture(color: u32, before: Act, act: Act, at: Point, body: Point, size: (f64, f64), scale: f64, after: f32) -> Option<(usize, usize, Vec<u8>)> {
-    pose(color, None, before, act, at, body, size, scale, after)
+    pose(color, None, None, before, act, at, body, size, scale, after)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn pose(color: u32, how: Option<How>, before: Act, act: Act, at: Point, body: Point, size: (f64, f64), scale: f64, after: f32) -> Option<(usize, usize, Vec<u8>)> {
+fn pose(color: u32, how: Option<How>, thought: Option<Thought>, before: Act, act: Act, at: Point, body: Point, size: (f64, f64), scale: f64, after: f32) -> Option<(usize, usize, Vec<u8>)> {
     #[cfg_attr(target_os = "macos", allow(unused_mut))]
     let mut painter = Painter::new().map_err(|e| eprintln!("The octopus cannot be drawn: {}", e)).ok()?;
     let mut o = Octopus::new(body, SIZE);
@@ -470,6 +479,10 @@ fn pose(color: u32, how: Option<How>, before: Act, act: Act, at: Point, body: Po
     let mut i = Input { act: before, goal: None, near: None, nth: 0, side: false, presses: 0, how: None, screen: wide, voice: 0.0, calm: false };
     (0..60).for_each(|_| o.step(1.0 / 60.0, &i));
     (i.act, i.goal, i.voice) = (act, aims.then_some(at), 0.5);
+    if let Some(thought) = thought {
+        o.step(1.0 / 60.0, &i);
+        o.think_of(thought);
+    }
     (0..(after * 60.0) as usize).for_each(|_| o.step(1.0 / 60.0, &i));
     if act == Act::Aim {
         (i.presses, i.how) = (1, how);
@@ -507,6 +520,9 @@ impl Small {
     /// The next picture, `scale` pixels a point: its size and the pixels, red first, multiplied
     /// by their opacity.
     pub fn next(&mut self, look: Dots, voice: f32, calm: bool, scale: f64) -> Option<(usize, usize, Vec<u8>)> {
+        if self.was.is_none() {
+            self.body.vary(chance());
+        }
         let dt = self.was.replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f32()).min(0.1);
         self.step(look, voice, calm, dt);
         self.picture(scale)
@@ -545,7 +561,8 @@ impl Small {
 pub fn sheet(out: &str) -> i32 {
     const CELL: (f64, f64) = (230.0, 210.0);
     const WORDS: usize = 3;
-    let all: [(Act, Point, f32); 35] = [
+    const PLAIN: usize = 35;
+    let all: [(Act, Point, f32); PLAIN] = [
         (Act::Rest, (0.0, 0.0), 1.0),
         (Act::Think, (0.0, 0.0), 1.0),
         (Act::Listen, (0.0, 0.0), 1.0),
@@ -583,11 +600,13 @@ pub fn sheet(out: &str) -> i32 {
         (Act::Work(false), (0.0, 0.0), 0.5),
         (Act::Work(false), (0.0, 0.0), 0.8),
     ];
-    let mut sheet = image::RgbImage::new(CELL.0 as u32 * 10, CELL.1 as u32 * 14);
-    for (n, (act, at, after)) in all.into_iter().enumerate() {
+    let mut sheet = image::RgbImage::new(CELL.0 as u32 * 10, CELL.1 as u32 * 2 * (PLAIN + THOUGHTS.len()).div_ceil(5) as u32);
+    let thoughts = THOUGHTS.map(|_| (Act::Think, (0.0, 0.0), 1.55));
+    for (n, (act, at, after)) in all.into_iter().chain(thoughts).enumerate() {
+        let thought = n.checked_sub(PLAIN).map(|k| THOUGHTS[k]);
         let before = if (WORDS..WORDS + 5).contains(&n) { Act::Think } else { Act::Rest };
         let how = [(23, How::Right), (24, How::Middle)].iter().find(|h| h.0 == n).map(|h| h.1);
-        let Some((w, h, px)) = pose(COLORS[n % COLORS.len()], how, before, act, at, (115.0, 130.0), CELL, 2.0, after) else {
+        let Some((w, h, px)) = pose(COLORS[n % COLORS.len()], how, thought, before, act, at, (115.0, 130.0), CELL, 2.0, after) else {
             eprintln!("This computer cannot draw it");
             return 1;
         };

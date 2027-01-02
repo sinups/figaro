@@ -598,7 +598,7 @@ impl Overlay {
         // on the main screen it stays whole; the others are not measured here
         let main = (0.0..w).contains(&p.0) && (0.0..h).contains(&p.1);
         let keep = |x: f64| if main { x.min(w - wide - 8.0).max(8.0) } else { x };
-        let over = p.1 - (if thinks { 4.1 } else { 3.2 }) * u - tall - 5.0;
+        let over = p.1 - (if thinks { 4.35 } else { 3.2 }) * u - tall - 5.0;
         let level = p.1 - 1.3 * u - tall / 2.0;
         let all = [
             (keep(p.0 - wide * 0.62), over),

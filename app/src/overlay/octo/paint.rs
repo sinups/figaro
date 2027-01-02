@@ -85,14 +85,13 @@ pub fn scene(o: &Octopus, paint: &Paint, view: View, w: f32, h: f32) -> (Body, V
         *to = four(*j);
     }
     let mut marks: Vec<Mark> = Vec::new();
-    if let Some(t) = look.busy {
-        // six dots go round over its head, each fainter than the one before
-        let c = px((o.pos.0, o.pos.1 - 3.35 * o.unit()));
-        for k in 0..6 {
-            let a = (k as f32 / 6.0 - t).fract() * std::f32::consts::TAU;
-            let p = [c[0] + a.sin() * unit * 0.36, c[1] + a.cos() * unit * 0.36];
-            marks.push(Mark { at: [p[0], p[1], unit * 0.12, 0.0], color: with(paint.base, 1.0 - k as f32 * 0.14), more: [5.0, 0.0, 0.0, 0.0] });
+    for d in look.busy.map_or(Vec::new(), |m| m.dots()) {
+        let p = px((o.pos.0 + f64::from(d.x) * o.unit(), o.pos.1 - f64::from(d.y) * o.unit()));
+        let mut mark = |size: f32, color| marks.push(Mark { at: [p[0], p[1], size * unit, 0.0], color: with(color, d.alpha), more: [5.0, 0.0, 0.0, 0.0] });
+        if d.rimmed {
+            mark(d.size + 0.045, paint.dark);
         }
+        mark(d.size, if d.rimmed { paint.pale } else { paint.base });
     }
     if let Some(t) = look.sheets {
         for k in 0..3 {
